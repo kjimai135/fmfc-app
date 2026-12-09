@@ -69,7 +69,7 @@ const allMenu = [
   // 🔧 관리
   { to: '/matches', label: '⚽ 경기 생성 및 기록', roles: ['admin', 'executive', 'captain'], group: 'manage' },
   { to: '/referee', label: '🚦 심판 배정', roles: ['admin', 'executive'], group: 'manage' },
-  { to: '/stars', label: '⭐ 별 사용 및 잔여현황', roles: ['admin', 'executive'], group: 'manage' },
+  { to: '/stars', label: '⭐ 별 현황', roles: ['admin', 'executive'], group: 'manage' },
   { to: '/players', label: '🧑 회원관리', roles: ['admin', 'executive'], group: 'manage' },
   { to: '/member-roles', label: '🔑 권한관리', roles: ['admin', 'executive'], group: 'manage' },
   // 🔄 시즌 전환: 관리자·회장만 (executive에게도 메뉴는 보이되, 페이지 내부에서 admin/회장만 실행 가능)
@@ -477,7 +477,7 @@ function AppContent() {
                 <Link
                   to="/stars"
                   onClick={() => setMenuOpen(false)}
-                  title={`전체 별 ${myStars.total}개 · 잔여 별 ${myStars.remain}개 → 별 사용 및 잔여현황 보기`}
+title={`전체 별 ${myStars.total}개 · 잔여 별 ${myStars.remain}개 → 별 현황 보기`}
                   className="flex items-center gap-1.5 hover:scale-105 transition-transform"
                 >
                   <DarkStarBadge count={myStars.total} size={24} />

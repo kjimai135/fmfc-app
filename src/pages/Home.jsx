@@ -35,7 +35,7 @@ const dashboardMenu = [
   // 🔧 관리
   { to: '/matches', icon: '⚽', label: '경기 생성 및 기록', desc: '경기 생성·스코어 기록', roles: ['admin', 'executive', 'captain'], group: 'manage' },
   { to: '/referee', icon: '🚦', label: '심판 배정', desc: '쿼터별 주심·부심 배정', roles: ['admin', 'executive'], group: 'manage' },
-  { to: '/stars', icon: '⭐', label: '별 사용 및 잔여현황', desc: '보유 별 · 사용·교환 내역', roles: ['admin', 'executive'], group: 'manage' },
+  { to: '/stars', icon: '⭐', label: '별 현황', desc: '보유 별 · 사용·교환 내역', roles: ['admin', 'executive'], group: 'manage' },
   { to: '/players', icon: '🧑', label: '회원관리', desc: '회원 등록·수정·삭제', roles: ['admin', 'executive'], group: 'manage' },
   { to: '/member-roles', icon: '🔑', label: '권한관리', desc: '회원 권한 부여·변경', roles: ['admin', 'executive'], group: 'manage' },
   { to: '/season-transition', icon: '🔄', label: '시즌 전환', desc: '새 시즌으로 전환·초기화', roles: ['admin', 'executive'], group: 'manage' },
