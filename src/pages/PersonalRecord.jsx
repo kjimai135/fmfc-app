@@ -384,6 +384,8 @@ export default function PersonalRecord() {
       const attendances = Array.isArray(attendanceData) ? attendanceData : [];
 
       const activePlayers = playerData.filter((p) => p.is_active !== false);
+      // 🚫 비활성(탈퇴) 선수 ID 집합 — goals 등에서도 제외
+      const inactiveIds = new Set(playerData.filter((p) => p.is_active === false).map((p) => p.id));
       const champsMatchIds = new Set(matchData.filter((m) => m.is_champions).map((m) => m.id));
 
       // ── 📊 출석: 날짜 → 시즌 매핑 + 시즌별 총 경기 수 (리그·종료 경기만) ──
@@ -454,6 +456,7 @@ export default function PersonalRecord() {
 
       for (const g of goalData) {
         if (isSpecialGoal(g)) continue;
+        if (inactiveIds.has(g.player_id)) continue; // 🚫 탈퇴 선수 득점 제외
         if (g.match_id && champsMatchIds.has(g.match_id)) continue;
         const season = normalizeSeason(g.season);
         if (!season) continue;

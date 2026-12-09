@@ -52,6 +52,7 @@ function RefereeAssign() {
   const [statsSearch, setStatsSearch] = useState('')
   const [allAssignments, setAllAssignments] = useState([])
   const [allPlayers, setAllPlayers] = useState([])
+  const [inactiveIds, setInactiveIds] = useState(new Set())
   const [statsLoading, setStatsLoading] = useState(false)
 
   const [pickerOpen, setPickerOpen] = useState(false)
@@ -148,12 +149,14 @@ function RefereeAssign() {
 
   async function fetchAllAssignments() {
     setStatsLoading(true)
-    const [{ data: refData }, { data: playerData }] = await Promise.all([
+    const [{ data: refData }, { data: playerData }, { data: inactiveData }] = await Promise.all([
       supabase.from('referee_assignments').select('*'),
       supabase.from('players').select('id, name, current_team').neq('is_active', false),
+      supabase.from('players').select('id').eq('is_active', false),
     ])
     setAllAssignments(refData || [])
     setAllPlayers(playerData || [])
+    setInactiveIds(new Set((inactiveData || []).map(p => p.id)))
     setStatsLoading(false)
   }
 
@@ -321,9 +324,10 @@ function RefereeAssign() {
       }
     })
 
-    source.forEach(a => {
+     source.forEach(a => {
       const pid = a.player_id
       if (!pid) return
+      if (inactiveIds.has(pid)) return // 🚫 탈퇴 선수 제외
       if (!map[pid]) {
         map[pid] = { player_id: pid, name: a.player_name, team: a.team || '미배정', main: 0, sub: 0 }
       }
