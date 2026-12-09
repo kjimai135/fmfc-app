@@ -4,7 +4,7 @@ import { useAuth } from '../contexts/AuthContext'
 
 function SeasonArchive() {
   const { role } = useAuth()
-  const canEdit = role === 'admin' || role === 'executive'
+const canEdit = role === 'admin' || isPresident || isStarManager
 
   const [teams, setTeams] = useState([])
   const [archives, setArchives] = useState([])

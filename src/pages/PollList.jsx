@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
-import { calcRounds } from '../lib/rounds'
+import { calcRoundsBatch } from '../lib/rounds'
 
 const WEEKDAYS = ['일', '월', '화', '수', '목', '금', '토']
 const PAST_KEEP = 4
@@ -84,13 +84,9 @@ function PollList() {
     setPolls(all)
     setLoading(false)
 
-    const rmap = {}
-    for (const p of all) {
-      if (p.game_date) {
-        const rounds = await calcRounds(p.game_date)
-        if (rounds) rmap[p.game_date] = rounds
-      }
-    }
+    // 🚀 라운드를 한 번에 계산 (DB 조회 2번으로 끝 → 빠름!)
+    const uniqueDates = [...new Set(all.map(p => p.game_date).filter(Boolean))]
+    const rmap = await calcRoundsBatch(uniqueDates)
     setRoundMap(rmap)
   }
 

@@ -63,12 +63,13 @@ const allMenu = [
   { to: '/notices', label: '📢 공지', roles: ['admin', 'executive', 'captain', 'member'], group: 'general' },
   { to: '/letter', label: '💌 마음의 편지', roles: ['admin', 'executive', 'captain', 'member'], group: 'general' },
 
+  // ⭐ 별 현황·아카이브 — 정회원 이상 조회 가능 (일반 메뉴)
+  { to: '/stars', label: '⭐ 별 사용 및 잔여현황', roles: ['admin', 'executive', 'captain', 'member'], group: 'general' },
+  { to: '/archive', label: '🗂️ 아카이브', roles: ['admin', 'executive', 'captain', 'member'], group: 'general' },
+
   // 🔧 관리
-   // 🔧 관리
   { to: '/matches', label: '⚽ 경기 생성 및 기록', roles: ['admin', 'executive', 'captain'], group: 'manage' },
   { to: '/referee', label: '🚦 심판 배정', roles: ['admin', 'executive'], group: 'manage' },
-  { to: '/stars', label: '⭐ 별 사용 및 잔여현황', roles: ['admin', 'executive'], group: 'manage' },
-  { to: '/archive', label: '🗂️ 아카이브', roles: ['admin', 'executive'], group: 'manage' },
   { to: '/players', label: '🧑 회원관리', roles: ['admin', 'executive'], group: 'manage' },
   { to: '/member-roles', label: '🔑 권한관리', roles: ['admin', 'executive'], group: 'manage' },
   // 🔄 시즌 전환: 관리자·회장만 (executive에게도 메뉴는 보이되, 페이지 내부에서 admin/회장만 실행 가능)
@@ -582,8 +583,8 @@ function AppContent() {
             <Route path="/season-ranking" element={<Protected allowed={['admin', 'executive', 'captain', 'member']}><SeasonRanking /></Protected>} />
             <Route path="/scorer-ranking" element={<Protected allowed={['admin', 'executive', 'captain', 'member']}><ScorerRanking /></Protected>} />
 
-            {/* 🏆 팀 아카이브 - 관리자·임원만 */}
-            <Route path="/archive" element={<Protected allowed={['admin', 'executive']}><SeasonArchive /></Protected>} />
+            {/* 🏆 팀 아카이브 - 정회원 이상 조회 가능 (수정은 화면 내부에서 admin/executive만) */}
+            <Route path="/archive" element={<Protected allowed={['admin', 'executive', 'captain', 'member']}><SeasonArchive /></Protected>} />
 
             {/* ⭐ 별 사용 및 잔여현황 - 메뉴는 관리 그룹(admin/executive)이지만,
                 상단 네비 별 배지 클릭 동선을 위해 라우트는 정회원 이상 허용 (수정은 화면 내부에서 admin/executive만) */}
