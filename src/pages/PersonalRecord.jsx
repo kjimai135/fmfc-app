@@ -5,8 +5,10 @@ import { supabase } from '../lib/supabase';
 const MATCH_DURATION_HOURS = 2;
 const PRESENT_STATUSES = ['출석', '늦참', '조퇴'];
 
-// 🗓️ 시즌 값 정규화: "2025-1" / "2025-01" → 모두 "2025-01"로 통일
-// ⚠️ goals는 '2025-1', player_stars는 '2025-01' 형식이라 반드시 맞춰줘야 매칭됨
+// 🎁 별 교환 단위 (10개 = 1회)
+const EXCHANGE_UNIT = 10;
+
+// 🗓️ 시즌 값 정규화
 function normalizeSeason(label) {
   if (!label) return null;
   const m = String(label).trim().match(/^(\d{4})-(\d{1,2})$/);
@@ -14,7 +16,6 @@ function normalizeSeason(label) {
   return `${m[1]}-${String(parseInt(m[2], 10)).padStart(2, '0')}`;
 }
 
-// ⬇️ 최신 시즌이 먼저 오도록 내림차순 정렬
 function compareSeasonsDesc(a, b) {
   const pa = String(a).match(/^(\d{4})-(\d{1,2})$/);
   const pb = String(b).match(/^(\d{4})-(\d{1,2})$/);
@@ -92,6 +93,7 @@ const SORT_OPTIONS = [
   { key: 'goals', label: '⚽ 득점순' },
   { key: 'star', label: '⭐ 별순' },
   { key: 'attendance', label: '📊 출석율순' },
+  { key: 'exchange', label: '🎁 교환순' },
 ];
 
 // ⭐ 별 사유별 아이콘·색상
@@ -107,11 +109,9 @@ function reasonInfo(reason) {
   return { icon: '⭐', color: '#fbbf24', label: reason };
 }
 
-// 📐 팝업 크기 (여기 숫자만 바꾸면 크기 조절 가능)
 const POPUP_WIDTH = 440;
 const POPUP_MAX_HEIGHT = 560;
 
-// ⭐ 별 상세 내역 미니 팝업 (모바일에서도 눌러서 볼 수 있도록)
 function StarDetailPopup({ data, onClose }) {
   const ref = useRef(null);
 
@@ -185,7 +185,6 @@ function StarDetailPopup({ data, onClose }) {
   );
 }
 
-// ⭐ 선수 상세 팝업 (클릭한 행 기준 아래/위 배치)
 function DetailPopup({ player, seasons, anchor, onClose }) {
   const ref = useRef(null);
   const [starDetail, setStarDetail] = useState(null);
@@ -240,9 +239,15 @@ function DetailPopup({ player, seasons, anchor, onClose }) {
         className="fixed z-50 bg-slate-900 border border-amber-500/40 rounded-xl shadow-2xl shadow-black/60 overflow-hidden"
         style={{ ...style, width: POPUP_WIDTH, maxWidth: '95vw' }}
       >
-        {/* 헤더 */}
         <div className="bg-gradient-to-r from-amber-500/25 to-orange-500/10 px-4 py-2.5 border-b border-slate-700 flex items-center justify-between">
-          <div className="text-white font-bold text-base">👤 {player.name}</div>
+          <div className="text-white font-bold text-base">
+            👤 {player.name}
+            {player.exchangeTimes > 0 && (
+              <span className="ml-2 text-sm font-bold text-amber-400">
+                🎁×{player.exchangeTimes}
+              </span>
+            )}
+          </div>
           <button
             onClick={onClose}
             className="text-slate-400 hover:text-white text-base leading-none px-1.5 py-0.5 rounded hover:bg-slate-700 transition-colors"
@@ -259,8 +264,8 @@ function DetailPopup({ player, seasons, anchor, onClose }) {
             <div className="text-amber-300 font-black text-lg">⚽ {player.totalGoals}</div>
           </div>
           <div className="text-center rounded-lg bg-yellow-500/10 border border-yellow-500/30 py-1.5">
-            <div className="text-[11px] text-yellow-200/70">누적 별</div>
-            <div className="text-yellow-300 font-black text-lg">⭐ {player.starCount}</div>
+            <div className="text-[11px] text-yellow-200/70">별 (잔여)</div>
+            <div className="text-yellow-300 font-black text-lg">⭐ {player.starCount} <span className="text-sm text-yellow-200/70">({player.starRemain})</span></div>
           </div>
           <div className="text-center rounded-lg bg-sky-500/10 border border-sky-500/30 py-1.5">
             <div className="text-[11px] text-sky-200/70">통산 출석</div>
@@ -268,7 +273,6 @@ function DetailPopup({ player, seasons, anchor, onClose }) {
           </div>
         </div>
 
-        {/* 시즌별 상세 (최신 시즌이 위) */}
         <div className="overflow-y-auto" style={{ maxHeight: POPUP_MAX_HEIGHT - 150 }}>
           <table className="w-full text-sm">
             <thead className="sticky top-0 bg-slate-800 z-10">
@@ -323,7 +327,6 @@ function DetailPopup({ player, seasons, anchor, onClose }) {
         </div>
       </div>
 
-      {/* ⭐ 별 상세 미니 팝업 */}
       <StarDetailPopup data={starDetail} onClose={() => setStarDetail(null)} />
     </>
   );
@@ -344,7 +347,6 @@ export default function PersonalRecord() {
     fetchData();
   }, []);
 
-  // 📜 스크롤·리사이즈 시 팝업 닫기 (위치가 어긋나는 것 방지)
   useEffect(() => {
     if (!selectedPlayer) return;
 
@@ -384,11 +386,9 @@ export default function PersonalRecord() {
       const attendances = Array.isArray(attendanceData) ? attendanceData : [];
 
       const activePlayers = playerData.filter((p) => p.is_active !== false);
-      // 🚫 비활성(탈퇴) 선수 ID 집합 — goals 등에서도 제외
       const inactiveIds = new Set(playerData.filter((p) => p.is_active === false).map((p) => p.id));
       const champsMatchIds = new Set(matchData.filter((m) => m.is_champions).map((m) => m.id));
 
-      // ── 📊 출석: 날짜 → 시즌 매핑 + 시즌별 총 경기 수 (리그·종료 경기만) ──
       const isFinished = makeIsFinished(reservationData);
       const dateToSeason = {};
       const seasonGameCount = {};
@@ -420,12 +420,15 @@ export default function PersonalRecord() {
         }
       });
 
-      // ── ⭐ 별: 통산 개수 + 시즌별 목록(사유 포함) ──
       const starTotalByPlayer = {};
+      const starRemainByPlayer = {};
       const starBySeasonByPlayer = {};
       const starSeasonSet = new Set();
       stars.forEach((s) => {
         starTotalByPlayer[s.player_id] = (starTotalByPlayer[s.player_id] || 0) + 1;
+        if (!s.used_at) {
+          starRemainByPlayer[s.player_id] = (starRemainByPlayer[s.player_id] || 0) + 1;
+        }
         const season = normalizeSeason(s.season);
         if (season) {
           starSeasonSet.add(season);
@@ -435,28 +438,33 @@ export default function PersonalRecord() {
         }
       });
 
-      // ── 골격 생성 ──
-      const agg = {};
-      activePlayers.forEach((p) => {
-        const present = attTotalByPlayer[p.id] || 0;
-        agg[p.id] = {
-          id: p.id,
-          name: p.name,
+      const makeBase = (id, name) => {
+        const present = attTotalByPlayer[id] || 0;
+        const remain = starRemainByPlayer[id] || 0;
+        return {
+          id,
+          name,
           bySeason: {},
-          starsBySeason: starBySeasonByPlayer[p.id] || {},
+          starsBySeason: starBySeasonByPlayer[id] || {},
           attendanceBySeason: {},
           totalGoals: 0,
-          starCount: starTotalByPlayer[p.id] || 0,
+          starCount: starTotalByPlayer[id] || 0,
+          starRemain: remain,
+          exchangeTimes: Math.floor(remain / EXCHANGE_UNIT),
           attendanceRate: totalLeagueGames > 0 ? Math.round((present / totalLeagueGames) * 100) : 0,
         };
+      };
+
+      const agg = {};
+      activePlayers.forEach((p) => {
+        agg[p.id] = makeBase(p.id, p.name);
       });
 
-      // 시즌 목록: 경기 + 별 + 골에 등장한 모든 시즌 통합
       const seasonSet = new Set([...Object.keys(seasonGameCount), ...starSeasonSet]);
 
       for (const g of goalData) {
         if (isSpecialGoal(g)) continue;
-        if (inactiveIds.has(g.player_id)) continue; // 🚫 탈퇴 선수 득점 제외
+        if (inactiveIds.has(g.player_id)) continue;
         if (g.match_id && champsMatchIds.has(g.match_id)) continue;
         const season = normalizeSeason(g.season);
         if (!season) continue;
@@ -464,23 +472,12 @@ export default function PersonalRecord() {
         seasonSet.add(season);
         const pid = g.player_id;
         if (!agg[pid]) {
-          const present = attTotalByPlayer[pid] || 0;
-          agg[pid] = {
-            id: pid,
-            name: g.player_name || '알 수 없음',
-            bySeason: {},
-            starsBySeason: starBySeasonByPlayer[pid] || {},
-            attendanceBySeason: {},
-            totalGoals: 0,
-            starCount: starTotalByPlayer[pid] || 0,
-            attendanceRate: totalLeagueGames > 0 ? Math.round((present / totalLeagueGames) * 100) : 0,
-          };
+          agg[pid] = makeBase(pid, g.player_name || '알 수 없음');
         }
         agg[pid].bySeason[season] = (agg[pid].bySeason[season] || 0) + 1;
         agg[pid].totalGoals += 1;
       }
 
-      // 시즌별 출석율 채우기
       Object.values(agg).forEach((row) => {
         const mine = attBySeasonByPlayer[row.id] || {};
         Object.keys(seasonGameCount).forEach((s) => {
@@ -494,7 +491,6 @@ export default function PersonalRecord() {
         });
       });
 
-      // ⬇️ 최신 시즌이 맨 위로 오도록 내림차순 정렬
       setSeasons(Array.from(seasonSet).sort(compareSeasonsDesc));
       setRawRows(Object.values(agg));
     } catch (e) {
@@ -509,6 +505,7 @@ export default function PersonalRecord() {
     const metricOf = (r) => {
       if (sortKey === 'star') return r.starCount;
       if (sortKey === 'attendance') return r.attendanceRate;
+      if (sortKey === 'exchange') return r.exchangeTimes;
       return r.totalGoals;
     };
 
@@ -540,13 +537,21 @@ export default function PersonalRecord() {
     let list = rankedRows;
     if (hideZero) {
       list = list.filter((r) =>
-        sortKey === 'star' ? r.starCount > 0 : sortKey === 'attendance' ? r.attendanceRate > 0 : r.totalGoals > 0
+        sortKey === 'star' ? r.starCount > 0
+          : sortKey === 'attendance' ? r.attendanceRate > 0
+          : sortKey === 'exchange' ? r.exchangeTimes > 0
+          : r.totalGoals > 0
       );
     }
     const keyword = search.trim();
     if (keyword) list = list.filter((r) => r.name.includes(keyword));
     return list;
   }, [rankedRows, search, hideZero, sortKey]);
+
+  const exchangeableCount = useMemo(
+    () => rawRows.filter((r) => r.exchangeTimes > 0).length,
+    [rawRows]
+  );
 
   function handleRowClick(e, row) {
     if (selectedPlayer?.id === row.id) {
@@ -569,8 +574,18 @@ export default function PersonalRecord() {
         </p>
       </div>
 
+      {/* 🎁 교환 가능 안내 */}
+      {exchangeableCount > 0 && (
+        <div className="bg-amber-500/10 border border-amber-500/40 rounded-xl px-3 py-2 mb-2 flex items-center gap-2">
+          <span className="text-lg">🎁</span>
+          <span className="text-amber-200 text-xs">
+            <b className="text-amber-300">{exchangeableCount}명</b>이 별 {EXCHANGE_UNIT}개 이상 보유해 교환 가능합니다. (교환 칸의 🎁 표시)
+          </span>
+        </div>
+      )}
+
       {/* 정렬 버튼 */}
-      <div className="flex gap-1.5 mb-2">
+      <div className="flex gap-1.5 mb-2 flex-wrap">
         {SORT_OPTIONS.map((opt) => (
           <button
             key={opt.key}
@@ -614,33 +629,35 @@ export default function PersonalRecord() {
 
       {/* 목록 */}
       <div className="bg-slate-900/60 border border-slate-700 rounded-xl overflow-hidden">
-        <table className="border-collapse" style={{ tableLayout: 'fixed', width: '100%', maxWidth: '440px' }}>
+        <table className="border-collapse" style={{ tableLayout: 'fixed', width: '100%', maxWidth: '480px' }}>
           <colgroup>
-            <col style={{ width: '48px' }} />
+            <col style={{ width: '42px' }} />
             <col />
+            <col style={{ width: '54px' }} />
+            <col style={{ width: '50px' }} />
             <col style={{ width: '56px' }} />
-            <col style={{ width: '56px' }} />
-            <col style={{ width: '64px' }} />
+            <col style={{ width: '52px' }} />
           </colgroup>
           <thead>
             <tr className="bg-slate-800/80">
-              <th className="text-slate-300 font-semibold px-2 py-1.5 text-center text-xs">순위</th>
-              <th className="text-slate-300 font-semibold px-2 py-1.5 text-left text-xs">이름</th>
-              <th className="text-amber-300 font-bold px-2 py-1.5 text-center text-xs">득점</th>
-              <th className="text-yellow-300 font-bold px-2 py-1.5 text-center text-xs">별</th>
-              <th className="text-sky-300 font-bold px-2 py-1.5 text-center text-xs">출석율</th>
+              <th className="text-slate-300 font-semibold px-1.5 py-1.5 text-center text-xs">순위</th>
+              <th className="text-slate-300 font-semibold px-1.5 py-1.5 text-left text-xs">이름</th>
+              <th className="text-amber-300 font-bold px-1.5 py-1.5 text-center text-xs">득점</th>
+              <th className="text-yellow-300 font-bold px-1.5 py-1.5 text-center text-xs">별</th>
+              <th className="text-sky-300 font-bold px-1.5 py-1.5 text-center text-xs">출석율</th>
+              <th className="text-amber-400 font-bold px-1.5 py-1.5 text-center text-xs">🎁</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={5} className="text-center text-slate-400 py-8 text-sm">
+                <td colSpan={6} className="text-center text-slate-400 py-8 text-sm">
                   ⏳ 불러오는 중...
                 </td>
               </tr>
             ) : filtered.length === 0 ? (
               <tr>
-                <td colSpan={5} className="text-center text-slate-500 py-8 text-sm">
+                <td colSpan={6} className="text-center text-slate-500 py-8 text-sm">
                   {search ? `'${search}' 검색 결과가 없습니다.` : '표시할 회원이 없습니다.'}
                 </td>
               </tr>
@@ -653,18 +670,30 @@ export default function PersonalRecord() {
                     selectedPlayer?.id === r.id ? 'ring-1 ring-amber-500 bg-slate-700/40' : ''
                   } ${idx % 2 === 0 ? 'bg-slate-900/40' : 'bg-slate-900/20'}`}
                 >
-                  <td className="px-2 py-1 text-center font-semibold text-slate-300 text-sm">
+                  <td className="px-1.5 py-1 text-center font-semibold text-slate-300 text-sm">
                     {r.rank ? r.rank : '-'}
                   </td>
-                  <td className="px-2 py-1 font-medium text-white truncate text-sm">{r.name}</td>
-                  <td className="px-2 py-1 text-center font-bold text-amber-300 bg-slate-800/40">
+                  <td className="px-1.5 py-1 font-medium text-white truncate text-sm">{r.name}</td>
+                  <td className="px-1.5 py-1 text-center font-bold text-amber-300 bg-slate-800/40">
                     <span className="text-sm">⚽ {r.totalGoals}</span>
                   </td>
-                  <td className="px-2 py-1 text-center font-bold text-yellow-300">
+                  <td className="px-1.5 py-1 text-center font-bold text-yellow-300">
                     <span className="text-sm">⭐ {r.starCount}</span>
                   </td>
-                  <td className="px-2 py-1 text-center font-bold text-sky-300">
+                  <td className="px-1.5 py-1 text-center font-bold text-sky-300">
                     <span className="text-sm">{r.attendanceRate}%</span>
+                  </td>
+                  <td className="px-1.5 py-1 text-center">
+                    {r.exchangeTimes > 0 ? (
+                      <span
+                        className="text-sm font-bold text-amber-400 whitespace-nowrap"
+                        title={`잔여 별 ${r.starRemain}개 · 교환 ${r.exchangeTimes}회 가능`}
+                      >
+                        🎁×{r.exchangeTimes}
+                      </span>
+                    ) : (
+                      <span className="text-slate-600 text-sm">-</span>
+                    )}
                   </td>
                 </tr>
               ))

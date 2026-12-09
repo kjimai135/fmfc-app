@@ -472,8 +472,8 @@ function AppContent() {
                 </Link>
               )}
 
-              {/* ⭐ 내 별 개수 (전체 + 잔여) → 별 사용 및 잔여현황으로 이동 */}
-              {profile?.player_id && role !== 'associate' && (
+              {/* ⭐ 별 배지 → 별 사용 및 잔여현황 (관리자·임원만 표시) */}
+              {profile?.player_id && (role === 'admin' || role === 'executive') && (
                 <Link
                   to="/stars"
                   onClick={() => setMenuOpen(false)}
@@ -586,9 +586,8 @@ function AppContent() {
             {/* 🏆 팀 아카이브 - 정회원 이상 조회 가능 (수정은 화면 내부에서 admin/executive만) */}
             <Route path="/archive" element={<Protected allowed={['admin', 'executive', 'captain', 'member']}><SeasonArchive /></Protected>} />
 
-            {/* ⭐ 별 사용 및 잔여현황 - 메뉴는 관리 그룹(admin/executive)이지만,
-                상단 네비 별 배지 클릭 동선을 위해 라우트는 정회원 이상 허용 (수정은 화면 내부에서 admin/executive만) */}
-            <Route path="/stars" element={<Protected allowed={['admin', 'executive', 'captain', 'member']}><StarManage /></Protected>} />
+            {/* ⭐ 별 사용 및 잔여현황 - 관리자·임원만 */}
+            <Route path="/stars" element={<Protected allowed={['admin', 'executive']}><StarManage /></Protected>} />
 
             {/* 📋 개인 기록 - 통산 득점·별·출석율 (정회원 이상 조회 가능) */}
             <Route path="/personal-record" element={<Protected allowed={['admin', 'executive', 'captain', 'member']}><PersonalRecord /></Protected>} />
