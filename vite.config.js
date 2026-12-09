@@ -21,17 +21,17 @@ export default defineConfig({
         icons: [
           {
             src: '/pwa-192x192.png',
-            sizes: '384x384',
+            sizes: '192x192',
             type: 'image/png',
           },
           {
             src: '/pwa-512x512.png',
-            sizes: '1024x1024',
+            sizes: '512x512',
             type: 'image/png',
           },
           {
             src: '/pwa-512x512.png',
-            sizes: '1024x1024',
+            sizes: '512x512',
             type: 'image/png',
             purpose: 'maskable',
           },

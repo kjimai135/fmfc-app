@@ -36,6 +36,7 @@ function PollVote() {
     }
   }, [poll])
 
+  // 🔄 내 메모를 현재 저장된 값으로 동기화 (최상단 Hook)
   useEffect(() => {
     if (!myPlayerId) return
     const mine = responses.find(r => r.player_id === myPlayerId)
@@ -77,6 +78,7 @@ function PollVote() {
     return responses.find(r => r.player_id === playerId)?.memo || ''
   }
 
+  // 🗳️ 투표 처리 (memo 함께 저장)
   async function handleVote(player, response, memoValue) {
     if (!player || !poll) return
     if (!canEditPlayer(player)) {
@@ -113,6 +115,7 @@ function PollVote() {
     await fetchResponses()
   }
 
+  // 📝 메모만 저장
   async function saveMemoOnly(player, memoValue) {
     if (!player || !poll) return
     if (!canEditPlayer(player)) return
@@ -149,10 +152,13 @@ function PollVote() {
   function onClickPlayer(player) {
     const isMe = myPlayerId && player.id === myPlayerId
     if (isMe) return
+
+    // 🔒 수정 권한 없으면 → 메모만 보기
     if (!canEditPlayer(player)) {
-      alert('본인의 참석 여부만 변경할 수 있습니다.\n(전체 수정은 관리자·임원·주장만 가능)')
+      openMemoPopup(player)
       return
     }
+
     setModalPlayer(player)
     setModalMemo(getPlayerMemo(player.id))
   }
@@ -160,7 +166,6 @@ function PollVote() {
   // 📝 메모 보기 팝업 열기 (해당 팀의 조퇴·늦참 메모 전체)
   function openMemoPopup(player) {
     const teamName = player.current_team || '미배정'
-    // 같은 팀 선수들의 조퇴/늦참 메모 모으기
     const teamMemos = players
       .filter(p => (p.current_team || '미배정') === teamName)
       .map(p => {
@@ -170,10 +175,7 @@ function PollVote() {
       })
       .filter(Boolean)
 
-    setMemoPopup({
-      team: teamName,
-      list: teamMemos,
-    })
+    setMemoPopup({ team: teamName, list: teamMemos })
   }
 
   function getPlayerNameColor(teamColor) {
@@ -248,8 +250,6 @@ function PollVote() {
   const myPlayer = myPlayerId ? players.find(p => p.id === myPlayerId) : null
   const myResponse = myPlayer ? getPlayerResponse(myPlayer.id) : null
 
-
-
   function splitByAvailability(list) {
     const coming = list.filter(p => {
       const r = getPlayerResponse(p.id)
@@ -296,10 +296,8 @@ function PollVote() {
     )
   }
 
-  // 👤 선수 행 (button → div로 변경: 내부 📝 클릭 충돌 방지)
   function renderPlayerRow(player, nameColor) {
     const resp = getPlayerResponse(player.id)
-    // 📝 조퇴/늦참 + 메모 있을 때만 아이콘 표시
     const hasMemo = (resp === '조퇴' || resp === '늦참') && !!getPlayerMemo(player.id)
     const isMe = myPlayerId && player.id === myPlayerId
     const editable = !isMe && canEditPlayer(player)
@@ -317,7 +315,6 @@ function PollVote() {
         }`}
         title={isMe ? '내 투표는 위 "내 투표" 카드에서 변경하세요' : editable ? '클릭하여 참석 여부 선택' : '클릭하면 메모 보기'}
       >
-        {/* 📝 메모 아이콘 (클릭 시 메모만 팝업) */}
         <span style={{ width: '16px', flexShrink: 0 }}>
           {hasMemo && (
             <span
@@ -398,6 +395,7 @@ function PollVote() {
             })}
           </div>
 
+          {/* 📝 조퇴/늦참 메모 (본인) */}
           {showMyMemo && (
             <div className="mb-3 bg-slate-900/50 border border-slate-600 rounded-xl p-3">
               <label className="block text-slate-300 text-xs font-medium mb-1.5">
@@ -541,8 +539,6 @@ function PollVote() {
         </div>
       </div>
 
-
-
       {/* 📝 메모 보기 팝업 (팀 전체 메모 · 스와이프로 닫기) */}
       {memoPopup && (
         <div
@@ -553,7 +549,6 @@ function PollVote() {
             if (!s) return
             const dx = e.changedTouches[0].clientX - s.x
             const dy = e.changedTouches[0].clientY - s.y
-            // 일정 거리 이상 스와이프하면 닫기
             if (Math.abs(dx) > 60 || Math.abs(dy) > 60) setMemoPopup(null)
             memoTouchStart.current = null
           }}
@@ -573,7 +568,6 @@ function PollVote() {
             className="bg-slate-800 border border-slate-600 rounded-2xl w-full flex flex-col"
             style={{ boxShadow: '0 20px 60px rgba(0,0,0,0.5)', maxWidth: '460px', maxHeight: '80vh' }}
           >
-            {/* 헤더 */}
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-700 flex-shrink-0">
               <h3 className="text-white font-bold text-lg">
                 📝 <span style={{ color: getPlayerNameColor(teams.find(t => t.name === memoPopup.team)?.color || '#cbd5e1') }}>
@@ -589,7 +583,6 @@ function PollVote() {
               </button>
             </div>
 
-            {/* 메모 리스트 (스크롤) */}
             <div className="overflow-y-auto p-3 space-y-2">
               {memoPopup.list.length === 0 ? (
                 <p className="text-slate-400 text-center py-8 text-sm">조퇴·늦참 메모가 없습니다.</p>
@@ -612,7 +605,6 @@ function PollVote() {
               )}
             </div>
 
-            {/* 하단 안내 */}
             <div className="px-5 py-2.5 border-t border-slate-700 flex-shrink-0">
               <p className="text-slate-500 text-xs text-center">← 스와이프하거나 ✕를 눌러 닫기 →</p>
             </div>
@@ -683,6 +675,7 @@ function PollVote() {
               })}
             </div>
 
+            {/* 📝 조퇴/늦참 메모 (대리) */}
             {showModalMemo && (
               <div className="mb-4 bg-slate-900/50 border border-slate-600 rounded-xl p-3">
                 <label className="block text-slate-300 text-xs font-medium mb-1.5">
