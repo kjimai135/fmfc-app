@@ -57,6 +57,27 @@ function SeasonArchive() {
   async function computeStandingsForSeason(season) {
     if (standingsCache[season]) return standingsCache[season]
 
+    // 🏆 저장된 순위(standings_records)가 있으면 그걸 우선 사용
+    const archive = archives.find(a => a.season === season)
+    if (archive?.standings_records && archive.standings_records.length > 0) {
+      const saved = archive.standings_records
+        .map(s => ({
+          name: s.team,
+          rank: s.rank,
+          points: s.points || 0,
+          wins: s.wins || 0,
+          draws: s.draws || 0,
+          losses: s.losses || 0,
+          goalsFor: s.gf || 0,
+          goalsAgainst: s.ga || 0,
+          gd: s.gd != null ? s.gd : (s.gf || 0) - (s.ga || 0),
+        }))
+        .sort((a, b) => (a.rank || 999) - (b.rank || 999))
+      setStandingsCache((prev) => ({ ...prev, [season]: saved }))
+      return saved
+    }
+
+    // 저장된 게 없으면 matches로 계산
     const { data: matchData } = await supabase
       .from('matches')
       .select('*')
@@ -230,6 +251,10 @@ function SeasonArchive() {
       for (const r of (a.roster_records || [])) {
         if (r.team) teamSet.add(r.team)
       }
+      // 🏆 저장된 순위에 있는 팀도 추가 (동환팀처럼 명단 없는 팀)
+      for (const s of (a.standings_records || [])) {
+        if (s.team) teamSet.add(s.team)
+      }
       if (a.league_champion) teamSet.add(a.league_champion)
       if (a.champs_champion) teamSet.add(a.champs_champion)
     }
@@ -245,6 +270,13 @@ function SeasonArchive() {
         if (r.team && summary[r.team]) {
           summary[r.team].seasonList.push(a.season)
           seasonTeams.add(r.team)
+        }
+      }
+      // 🏆 저장된 순위에 있는 팀의 시즌도 추가
+      for (const s of (a.standings_records || [])) {
+        if (s.team && summary[s.team] && !seasonTeams.has(s.team)) {
+          summary[s.team].seasonList.push(a.season)
+          seasonTeams.add(s.team)
         }
       }
       if (a.league_champion && summary[a.league_champion]) {
@@ -263,52 +295,77 @@ function SeasonArchive() {
       }
     }
 
-    // 전체 경기 한 번에 조회
-    let allMatches = []
+    const seasons = [...new Set(archives.map((a) => a.season).filter(Boolean))]
+    const matchesBySeason = {}
     let from = 0
-    const PAGE = 1000
-    while (true) {
-      const { data } = await supabase
+    const pageSize = 1000
+    while (seasons.length > 0) {
+      const { data, error } = await supabase
         .from('matches')
-        .select('game_date, match_number, team_a, team_b, score_a, score_b, is_champions')
-        .range(from, from + PAGE - 1)
+        .select('season, game_date, match_number, team_a, team_b, score_a, score_b, is_champions')
+        .in('season', seasons)
+        .range(from, from + pageSize - 1)
+
+      if (error) {
+        console.error('Failed to load matches for team summary:', error)
+        break
+      }
       if (!data || data.length === 0) break
-      allMatches = allMatches.concat(data)
-      if (data.length < PAGE) break
-      from += PAGE
+      for (const match of data) {
+        if (match.is_champions) continue
+        if (!matchesBySeason[match.season]) matchesBySeason[match.season] = {}
+        if (!matchesBySeason[match.season][match.game_date]) matchesBySeason[match.season][match.game_date] = []
+        matchesBySeason[match.season][match.game_date].push(match)
+      }
+      if (data.length < pageSize) break
+      from += pageSize
     }
 
-    const byDate = {}
-    for (const m of allMatches) {
-      if (m.is_champions) continue
-      if (!byDate[m.game_date]) byDate[m.game_date] = []
-      byDate[m.game_date].push(m)
-    }
-
-    for (const date of Object.keys(byDate)) {
-      const dayMatches = byDate[date].sort((a, b) => a.match_number - b.match_number)
-      if (dayMatches.length < 6) continue
-      const pairs = [
-        { first: dayMatches[0], second: dayMatches[3] },
-        { first: dayMatches[1], second: dayMatches[4] },
-        { first: dayMatches[2], second: dayMatches[5] },
-      ]
-      for (const pair of pairs) {
-        if (!pair.first || !pair.second) continue
-        const teamA = pair.first.team_a, teamB = pair.first.team_b
-        let totalA = pair.first.score_a, totalB = pair.first.score_b
-        if (pair.second.team_a === teamA) { totalA += pair.second.score_a; totalB += pair.second.score_b }
-        else { totalA += pair.second.score_b; totalB += pair.second.score_a }
-
-        if (summary[teamA]) {
-          if (totalA > totalB) summary[teamA].wins++
-          else if (totalA < totalB) summary[teamA].losses++
-          else summary[teamA].draws++
+    for (const a of archives) {
+      const dateGroups = Object.values(matchesBySeason[a.season] || {})
+      const matchups = []
+      for (const dayMatches of dateGroups) {
+        dayMatches.sort((x, y) => x.match_number - y.match_number)
+        if (dayMatches.length < 6) continue
+        for (const [firstIdx, secondIdx] of [[0, 3], [1, 4], [2, 5]]) {
+          const first = dayMatches[firstIdx]
+          const second = dayMatches[secondIdx]
+          const teamA = first.team_a, teamB = first.team_b
+          let totalA = first.score_a || 0, totalB = first.score_b || 0
+          if (second.team_a === teamA) {
+            totalA += second.score_a || 0
+            totalB += second.score_b || 0
+          } else {
+            totalA += second.score_b || 0
+            totalB += second.score_a || 0
+          }
+          matchups.push({ teamA, teamB, totalA, totalB })
         }
-        if (summary[teamB]) {
-          if (totalB > totalA) summary[teamB].wins++
-          else if (totalB < totalA) summary[teamB].losses++
-          else summary[teamB].draws++
+      }
+
+      if (matchups.length > 0) {
+        for (const matchup of matchups) {
+          const teamA = summary[matchup.teamA]
+          const teamB = summary[matchup.teamB]
+          if (!teamA || !teamB) continue
+          if (matchup.totalA > matchup.totalB) {
+            teamA.wins++
+            teamB.losses++
+          } else if (matchup.totalA < matchup.totalB) {
+            teamB.wins++
+            teamA.losses++
+          } else {
+            teamA.draws++
+            teamB.draws++
+          }
+        }
+      } else {
+        for (const s of (a.standings_records || [])) {
+          if (summary[s.team]) {
+            summary[s.team].wins += (s.wins || 0)
+            summary[s.team].draws += (s.draws || 0)
+            summary[s.team].losses += (s.losses || 0)
+          }
         }
       }
     }

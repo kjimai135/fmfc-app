@@ -223,13 +223,32 @@ function SeasonTransition() {
     return Object.values(map).sort((a, b) => b.goals - a.goals)
   }
 
-  function buildRoster(teamList, playerList) {
+  function buildRoster(teamList, playerList, standings) {
     const assigned = playerList.filter((p) => p.is_active !== false && p.current_team)
+    // 순위 맵 { 팀명: 순위 }
+    const rankMap = {}
+    if (standings) {
+      standings.forEach((s, i) => { rankMap[s.name] = i + 1 })
+    }
     const list = []
     for (const t of teamList) {
       const members = assigned.filter((p) => p.current_team === t.name).map((p) => p.name).sort((a, b) => a.localeCompare(b))
-      if (members.length > 0) list.push({ team: t.name, players: members })
+      if (members.length > 0) {
+        list.push({
+          team: t.name,
+          color: t.color || null,        // 🎨 그 시점 팀 색깔 저장
+          rank: rankMap[t.name] || null, // 🏆 최종 순위 저장
+          players: members,
+        })
+      }
     }
+    // 순위대로 정렬 (순위 있는 팀 먼저, 1위부터)
+    list.sort((a, b) => {
+      if (a.rank && b.rank) return a.rank - b.rank
+      if (a.rank) return -1
+      if (b.rank) return 1
+      return 0
+    })
     return list
   }
 
@@ -269,10 +288,11 @@ function SeasonTransition() {
       .filter((g) => isPast(g.game_date))
       .filter((g) => !(g.match_id && champsIds.has(g.match_id)))
 
+    const standings = computeStandings(leagueMatches, teamList)
     setComputed({
       leagueChampion: computeChampion(leagueMatches, teamList),
       scorerRecords: computeScorers(leagueGoals, playerList),
-      roster: buildRoster(teamList, playerList),
+      roster: buildRoster(teamList, playerList, standings), // 🏆 순위 전달
     })
     setTopScorerIdx(0)
 
