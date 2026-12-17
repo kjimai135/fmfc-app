@@ -12,6 +12,12 @@ function SeasonArchive() {
   const [loading, setLoading] = useState(true)
   const [openYears, setOpenYears] = useState({})
 
+  const [standingsCache, setStandingsCache] = useState({})
+
+  const [searchType, setSearchType] = useState('player')
+  const [search, setSearch] = useState('')
+  const [expandedTeamSeason, setExpandedTeamSeason] = useState(null)
+
   useEffect(() => {
     init()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -43,6 +49,62 @@ function SeasonArchive() {
     }
   }
 
+  async function computeStandingsForSeason(season) {
+    if (standingsCache[season]) return standingsCache[season]
+
+    const { data: matchData } = await supabase
+      .from('matches')
+      .select('*')
+      .eq('season', season)
+
+    const matches = (matchData || []).filter((m) => !m.is_champions)
+
+    const dates = [...new Set(matches.map((m) => m.game_date))]
+    const allMatchups = []
+    for (const date of dates) {
+      const dayMatches = matches.filter((m) => m.game_date === date).sort((a, b) => a.match_number - b.match_number)
+      if (dayMatches.length >= 6) {
+        const pairs = [
+          { first: dayMatches[0], second: dayMatches[3] },
+          { first: dayMatches[1], second: dayMatches[4] },
+          { first: dayMatches[2], second: dayMatches[5] },
+        ]
+        for (const pair of pairs) {
+          if (!pair.first || !pair.second) continue
+          const teamA = pair.first.team_a, teamB = pair.first.team_b
+          let totalA = pair.first.score_a, totalB = pair.first.score_b
+          if (pair.second.team_a === teamA) { totalA += pair.second.score_a; totalB += pair.second.score_b }
+          else { totalA += pair.second.score_b; totalB += pair.second.score_a }
+          allMatchups.push({ teamA, teamB, totalA, totalB })
+        }
+      }
+    }
+
+    const st = {}
+    const ensure = (n) => {
+      if (!st[n]) st[n] = { name: n, points: 0, wins: 0, draws: 0, losses: 0, goalsFor: 0, goalsAgainst: 0 }
+    }
+    for (const m of allMatchups) {
+      ensure(m.teamA); ensure(m.teamB)
+      st[m.teamA].goalsFor += m.totalA; st[m.teamA].goalsAgainst += m.totalB
+      st[m.teamB].goalsFor += m.totalB; st[m.teamB].goalsAgainst += m.totalA
+      if (m.totalA > m.totalB) { st[m.teamA].points += 3; st[m.teamA].wins++; st[m.teamB].losses++ }
+      else if (m.totalA < m.totalB) { st[m.teamB].points += 3; st[m.teamB].wins++; st[m.teamA].losses++ }
+      else { st[m.teamA].points += 1; st[m.teamB].points += 1; st[m.teamA].draws++; st[m.teamB].draws++ }
+    }
+
+    const sorted = Object.values(st).sort((a, b) => {
+      if (b.points !== a.points) return b.points - a.points
+      const gdA = a.goalsFor - a.goalsAgainst, gdB = b.goalsFor - b.goalsAgainst
+      if (gdB !== gdA) return gdB - gdA
+      if (b.wins !== a.wins) return b.wins - a.wins
+      return b.goalsFor - a.goalsFor
+    }).map((s, i) => ({ ...s, rank: i + 1, gd: s.goalsFor - s.goalsAgainst }))
+
+    setStandingsCache((prev) => ({ ...prev, [season]: sorted }))
+    return sorted
+  }
+
   async function deleteArchive(season) {
     if (!canEdit) return
     if (!window.confirm(`"${season}" 아카이브를 삭제할까요?`)) return
@@ -55,6 +117,14 @@ function SeasonArchive() {
     const t = teams.find((x) => x.name === teamName)
     const color = t?.color || '#ffffff'
     const c = color.toLowerCase()
+    if (c === '#1d4ed8' || c === '#2563eb' || c === '#1e40af' || c === '#1e3a8a') return '#60a5fa'
+    return color
+  }
+
+  function displayColor(color) {
+    if (!color) return '#e2e8f0'
+    const c = color.toLowerCase()
+    if (c === '#ffffff' || c === '#fff') return '#e2e8f0'
     if (c === '#1d4ed8' || c === '#2563eb' || c === '#1e40af' || c === '#1e3a8a') return '#60a5fa'
     return color
   }
@@ -90,18 +160,253 @@ function SeasonArchive() {
     setOpenYears((prev) => ({ ...prev, [year]: !prev[year] }))
   }
 
+  function searchPlayer(keyword) {
+    const kw = keyword.trim()
+    if (!kw) return []
+    const results = []
+    for (const a of archives) {
+      let team = null
+      for (const r of (a.roster_records || [])) {
+        if ((r.players || []).some(n => n.includes(kw))) {
+          team = r.team
+          break
+        }
+      }
+      const scorer = (a.scorer_records || []).find(s => s.name && s.name.includes(kw))
+      const goals = scorer ? scorer.goals : 0
+      if (!team && !scorer) continue
+
+      const awards = []
+      if (a.league_top_scorer && a.league_top_scorer.includes(kw)) awards.push({ icon: '👟', label: '득점왕', color: '#10b981' })
+      if (a.champs_mvp && a.champs_mvp.includes(kw)) awards.push({ icon: '⭐', label: '챔스 MVP', color: '#a78bfa' })
+      if (team && a.league_champion === team) awards.push({ icon: '🏆', label: '리그 우승', color: '#fbbf24' })
+      if (team && a.champs_champion === team) awards.push({ icon: '👑', label: '챔스 우승', color: '#f59e0b' })
+
+      results.push({ season: a.season, team, goals, awards })
+    }
+    return results.sort((a, b) => b.season.localeCompare(a.season))
+  }
+
+  function searchTeam(keyword) {
+    const kw = keyword.trim()
+    if (!kw) return []
+    const results = []
+    for (const a of archives) {
+      const rosterMatch = (a.roster_records || []).find(r => r.team && r.team.includes(kw))
+      const leagueMatch = a.league_champion && a.league_champion.includes(kw) ? a.league_champion : null
+      const champsMatch = a.champs_champion && a.champs_champion.includes(kw) ? a.champs_champion : null
+
+      const matchedTeam = rosterMatch?.team || leagueMatch || champsMatch
+      if (!matchedTeam) continue
+
+      const awards = []
+      if (a.league_champion === matchedTeam) awards.push({ icon: '🏆', label: '리그 우승', color: '#fbbf24' })
+      if (a.champs_champion === matchedTeam) awards.push({ icon: '👑', label: '챔스 우승', color: '#f59e0b' })
+
+      const roster = (a.roster_records || []).find(r => r.team === matchedTeam)
+
+      results.push({
+        season: a.season,
+        team: matchedTeam,
+        players: roster?.players || [],
+        memberCount: (roster?.players || []).length,
+        rank: roster?.rank || null,
+        awards,
+        hasRoster: !!roster,
+      })
+    }
+    return results.sort((a, b) => b.season.localeCompare(a.season))
+  }
+
+  // 🏆 해당 시즌 순위 계산 (캐시 안 쓰는 순수 버전 - 무한루프 방지)
+  async function fetchStandingsPure(season) {
+    const { data: matchData } = await supabase
+      .from('matches')
+      .select('*')
+      .eq('season', season)
+
+    const matches = (matchData || []).filter((m) => !m.is_champions)
+    const dates = [...new Set(matches.map((m) => m.game_date))]
+    const allMatchups = []
+    for (const date of dates) {
+      const dayMatches = matches.filter((m) => m.game_date === date).sort((a, b) => a.match_number - b.match_number)
+      if (dayMatches.length >= 6) {
+        const pairs = [
+          { first: dayMatches[0], second: dayMatches[3] },
+          { first: dayMatches[1], second: dayMatches[4] },
+          { first: dayMatches[2], second: dayMatches[5] },
+        ]
+        for (const pair of pairs) {
+          if (!pair.first || !pair.second) continue
+          const teamA = pair.first.team_a, teamB = pair.first.team_b
+          let totalA = pair.first.score_a, totalB = pair.first.score_b
+          if (pair.second.team_a === teamA) { totalA += pair.second.score_a; totalB += pair.second.score_b }
+          else { totalA += pair.second.score_b; totalB += pair.second.score_a }
+          allMatchups.push({ teamA, teamB, totalA, totalB })
+        }
+      }
+    }
+    const st = {}
+    const ensure = (n) => {
+      if (!st[n]) st[n] = { name: n, wins: 0, draws: 0, losses: 0 }
+    }
+    for (const m of allMatchups) {
+      ensure(m.teamA); ensure(m.teamB)
+      if (m.totalA > m.totalB) { st[m.teamA].wins++; st[m.teamB].losses++ }
+      else if (m.totalA < m.totalB) { st[m.teamB].wins++; st[m.teamA].losses++ }
+      else { st[m.teamA].draws++; st[m.teamB].draws++ }
+    }
+    return Object.values(st)
+  }
+
+  // 🏆 전체 팀 통산 요약 (명예의 전당) - 모든 경기 한 번에 조회해서 빠르게
+  async function buildAllTeamSummary() {
+    const teamSet = new Set()
+    archives.forEach(a => {
+      (a.roster_records || []).forEach(r => { if (r.team) teamSet.add(r.team) })
+      if (a.league_champion) teamSet.add(a.league_champion)
+      if (a.champs_champion) teamSet.add(a.champs_champion)
+    })
+
+    const summary = {}
+    teamSet.forEach(name => {
+      summary[name] = { name, seasons: 0, seasonList: [], leagueTitles: 0, champsTitles: 0, wins: 0, draws: 0, losses: 0 }
+    })
+
+    // 시즌·우승 집계
+    for (const a of archives) {
+      (a.roster_records || []).forEach(r => {
+        if (r.team && summary[r.team]) {
+          summary[r.team].seasons++
+          summary[r.team].seasonList.push(a.season)
+        }
+      })
+      if (a.league_champion && summary[a.league_champion]) summary[a.league_champion].leagueTitles++
+      if (a.champs_champion && summary[a.champs_champion]) summary[a.champs_champion].champsTitles++
+    }
+
+    // 🚀 모든 경기를 한 번에 조회 (1000행 제한 대비 페이지네이션)
+    let allMatches = []
+    let from = 0
+    const PAGE = 1000
+    while (true) {
+      const { data } = await supabase
+        .from('matches')
+        .select('game_date, match_number, team_a, team_b, score_a, score_b, is_champions')
+        .range(from, from + PAGE - 1)
+      if (!data || data.length === 0) break
+      allMatches = allMatches.concat(data)
+      if (data.length < PAGE) break
+      from += PAGE
+    }
+
+    // 리그 경기만, 날짜별로 그룹
+    const leagueMatches = allMatches.filter(m => !m.is_champions)
+    const byDate = {}
+    for (const m of leagueMatches) {
+      if (!byDate[m.game_date]) byDate[m.game_date] = []
+      byDate[m.game_date].push(m)
+    }
+
+    // 날짜별 쿼터 합산 → 승무패 집계
+    for (const date of Object.keys(byDate)) {
+      const dayMatches = byDate[date].sort((a, b) => a.match_number - b.match_number)
+      if (dayMatches.length < 6) continue
+      const pairs = [
+        { first: dayMatches[0], second: dayMatches[3] },
+        { first: dayMatches[1], second: dayMatches[4] },
+        { first: dayMatches[2], second: dayMatches[5] },
+      ]
+      for (const pair of pairs) {
+        if (!pair.first || !pair.second) continue
+        const teamA = pair.first.team_a, teamB = pair.first.team_b
+        let totalA = pair.first.score_a, totalB = pair.first.score_b
+        if (pair.second.team_a === teamA) { totalA += pair.second.score_a; totalB += pair.second.score_b }
+        else { totalA += pair.second.score_b; totalB += pair.second.score_a }
+
+        if (summary[teamA]) {
+          if (totalA > totalB) summary[teamA].wins++
+          else if (totalA < totalB) summary[teamA].losses++
+          else summary[teamA].draws++
+        }
+        if (summary[teamB]) {
+          if (totalB > totalA) summary[teamB].wins++
+          else if (totalB < totalA) summary[teamB].losses++
+          else summary[teamB].draws++
+        }
+      }
+    }
+
+    return Object.values(summary)
+  }
+
   // ── 공통 UI ────────────────────────────────
 
-  function RosterTiles({ roster }) {
+  function StandingsTable({ standings }) {
+    if (!standings || standings.length === 0) {
+      return <p className="text-slate-600 text-sm">순위 기록 없음</p>
+    }
+    return (
+      <div className="rounded-xl overflow-hidden border border-slate-700/50">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="bg-slate-900/60 text-slate-400 text-xs">
+              <th className="px-2 py-2 text-center w-10">순위</th>
+              <th className="px-2 py-2 text-left">팀</th>
+              <th className="px-1 py-2 text-center w-10">승점</th>
+              <th className="px-1 py-2 text-center w-8">승</th>
+              <th className="px-1 py-2 text-center w-8">무</th>
+              <th className="px-1 py-2 text-center w-8">패</th>
+              <th className="px-1 py-2 text-center w-12">득실</th>
+            </tr>
+          </thead>
+          <tbody>
+            {standings.map((s, idx) => {
+              const color = displayColor(teams.find(t => t.name === s.name)?.color)
+              return (
+                <tr
+                  key={s.name}
+                  className="border-t border-slate-700/40"
+                  style={{ background: idx % 2 === 0 ? 'rgba(30,41,59,0.4)' : 'transparent' }}
+                >
+                  <td className="px-2 py-2 text-center font-black text-amber-300">{s.rank}</td>
+                  <td className="px-2 py-2 font-bold truncate" style={{ color }}>{s.name}</td>
+                  <td className="px-1 py-2 text-center font-black text-white">{s.points}</td>
+                  <td className="px-1 py-2 text-center text-slate-300">{s.wins}</td>
+                  <td className="px-1 py-2 text-center text-slate-300">{s.draws}</td>
+                  <td className="px-1 py-2 text-center text-slate-300">{s.losses}</td>
+                  <td className="px-1 py-2 text-center text-slate-300">
+                    {s.gd > 0 ? `+${s.gd}` : s.gd}
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    )
+  }
+
+  function RosterTiles({ roster, standings }) {
     if (!roster || roster.length === 0) return <p className="text-slate-600 text-sm">명단 없음</p>
+    const rankMap = {}
+    if (standings) standings.forEach((s) => { rankMap[s.name] = s.rank })
+
     return (
       <div className="grid grid-cols-3 gap-3">
         {roster.map((r, idx) => {
-          const color = getTeamColor(r.team)
+          const rawColor = r.color || teams.find(t => t.name === r.team)?.color || '#94a3b8'
+          const color = displayColor(rawColor)
+          const rank = r.rank || rankMap[r.team] || null
           return (
             <div key={idx} className="rounded-xl border overflow-hidden" style={{ borderColor: `${color}66`, background: `${color}14` }}>
               <div className="px-3 py-2 border-b border-slate-700/50 flex items-center gap-2">
-                <span className="inline-block w-3 h-3 rounded-full flex-shrink-0" style={{ background: color, border: '1px solid rgba(255,255,255,0.3)' }}></span>
+                {rank && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-slate-900/60 text-amber-300 flex-shrink-0">
+                    {rank}위
+                  </span>
+                )}
+                <span className="inline-block w-3 h-3 rounded-full flex-shrink-0" style={{ background: rawColor, border: '1px solid rgba(255,255,255,0.3)' }}></span>
                 <span className="font-bold text-sm truncate" style={{ color }}>{r.team}</span>
                 <span className="text-slate-500 text-xs flex-shrink-0">({r.players.length})</span>
               </div>
@@ -152,11 +457,19 @@ function SeasonArchive() {
     )
   }
 
-  // 저장된 아카이브 카드 (읽기 전용)
   function ArchiveCard({ a }) {
     const isOpen = selected?.season === a.season
     const [rosterOpen, setRosterOpen] = useState(false)
     const [scorerOpen, setScorerOpen] = useState(false)
+    const [standingsOpen, setStandingsOpen] = useState(false)
+    const standings = standingsCache[a.season] || null
+
+    useEffect(() => {
+      if (isOpen && !standingsCache[a.season]) {
+        computeStandingsForSeason(a.season)
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen])
 
     return (
       <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
@@ -164,7 +477,6 @@ function SeasonArchive() {
           onClick={() => setSelected(isOpen ? null : a)}
           className="w-full flex items-center justify-between px-4 py-3 hover:bg-slate-700/40 transition-colors"
         >
-          {/* 시즌 + 라벨 붙인 우승팀들 */}
           <div className="flex items-center gap-2.5 flex-wrap text-left">
             <span className="text-white font-bold text-base">{a.season}</span>
             {a.league_champion && (
@@ -196,6 +508,25 @@ function SeasonArchive() {
               </div>
             )}
 
+            <div>
+              <button
+                onClick={() => setStandingsOpen((v) => !v)}
+                className="w-full flex items-center justify-between bg-slate-900/60 hover:bg-slate-700/60 rounded-lg px-3 py-2 transition-colors"
+              >
+                <span className="text-slate-300 text-sm font-medium">🏆 리그 순위</span>
+                <span className="text-slate-400 text-sm">{standingsOpen ? '▲' : '▼'}</span>
+              </button>
+              {standingsOpen && (
+                <div className="mt-2">
+                  {standings ? (
+                    <StandingsTable standings={standings} />
+                  ) : (
+                    <p className="text-slate-500 text-xs text-center py-3">⏳ 순위 계산 중...</p>
+                  )}
+                </div>
+              )}
+            </div>
+
             {(a.roster_records || []).length > 0 && (
               <div>
                 <button
@@ -205,7 +536,7 @@ function SeasonArchive() {
                   <span className="text-slate-300 text-sm font-medium">👥 팀 명단 ({(a.roster_records || []).length}팀)</span>
                   <span className="text-slate-400 text-sm">{rosterOpen ? '▲' : '▼'}</span>
                 </button>
-                {rosterOpen && <div className="mt-2"><RosterTiles roster={a.roster_records || []} /></div>}
+                {rosterOpen && <div className="mt-2"><RosterTiles roster={a.roster_records || []} standings={standings} /></div>}
               </div>
             )}
 
@@ -236,21 +567,348 @@ function SeasonArchive() {
     )
   }
 
+  function TeamResultCard({ r }) {
+    const isOpen = expandedTeamSeason === r.season
+    const color = displayColor(teams.find(t => t.name === r.team)?.color)
+    const standings = standingsCache[r.season] || null
+    const myRecord = standings ? standings.find(s => s.name === r.team) : null
+
+    useEffect(() => {
+      if (isOpen && !standingsCache[r.season]) {
+        computeStandingsForSeason(r.season)
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isOpen])
+
+    return (
+      <div className="bg-slate-800 border border-slate-700 rounded-xl overflow-hidden">
+        <button
+          onClick={() => setExpandedTeamSeason(isOpen ? null : r.season)}
+          className="w-full px-4 py-3 flex items-center gap-3 flex-wrap hover:bg-slate-700/40 transition-colors"
+        >
+          <span className="text-white font-bold text-sm flex-shrink-0 w-20 text-left">{r.season}</span>
+          <span className="font-bold text-sm flex-shrink-0" style={{ color }}>{r.team}</span>
+          {r.rank && (
+            <span className="text-xs font-black px-2 py-0.5 rounded-full bg-slate-900/60 text-amber-300 flex-shrink-0">
+              {r.rank}위
+            </span>
+          )}
+          <span className="text-slate-400 text-sm flex-shrink-0">👥 {r.memberCount}명</span>
+          {r.awards.map((aw, i) => (
+            <span
+              key={i}
+              className="text-xs font-bold px-2 py-0.5 rounded-full flex-shrink-0"
+              style={{ background: `${aw.color}22`, color: aw.color, border: `1px solid ${aw.color}55` }}
+            >
+              {aw.icon} {aw.label}
+            </span>
+          ))}
+          <span className="ml-auto text-slate-400 text-sm flex-shrink-0">{isOpen ? '▲' : '▼'}</span>
+        </button>
+
+        {isOpen && (
+          <div className="px-4 pb-4 pt-1 border-t border-slate-700/50 space-y-3">
+            {/* 📊 승무패 기록 (경기 데이터 있을 때만) */}
+            {myRecord && myRecord.points + myRecord.goalsFor > 0 && (() => {
+              const totalGames = myRecord.wins + myRecord.draws + myRecord.losses
+              const winRate = totalGames > 0 ? Math.round((myRecord.wins / totalGames) * 100) : 0
+              return (
+                <div>
+                  <p className="text-slate-400 text-xs font-medium mb-2">📊 전적</p>
+                  <div className="bg-slate-900/60 rounded-xl px-4 py-3 flex items-center gap-4">
+                    <div className="text-center flex-shrink-0">
+                      <p className="text-purple-300 font-black text-3xl leading-none">{winRate}%</p>
+                      <p className="text-slate-500 text-[11px] mt-1">승률</p>
+                    </div>
+                    <div className="w-px self-stretch bg-slate-700/60"></div>
+                    <div className="flex-1 flex items-center justify-around text-center">
+                      <div>
+                        <p className="text-amber-300 font-bold text-sm">{myRecord.points}</p>
+                        <p className="text-slate-500 text-[10px]">승점</p>
+                      </div>
+                      <div>
+                        <p className="text-emerald-400 font-bold text-sm">{myRecord.wins}</p>
+                        <p className="text-slate-500 text-[10px]">승</p>
+                      </div>
+                      <div>
+                        <p className="text-slate-300 font-bold text-sm">{myRecord.draws}</p>
+                        <p className="text-slate-500 text-[10px]">무</p>
+                      </div>
+                      <div>
+                        <p className="text-red-400 font-bold text-sm">{myRecord.losses}</p>
+                        <p className="text-slate-500 text-[10px]">패</p>
+                      </div>
+                      <div>
+                        <p className="text-sky-300 font-bold text-sm">{myRecord.gd > 0 ? `+${myRecord.gd}` : myRecord.gd}</p>
+                        <p className="text-slate-500 text-[10px]">득실</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )
+            })()}
+
+            {/* 👥 팀원 리스트 */}
+            <div>
+              <p className="text-slate-400 text-xs font-medium mb-2">👥 팀원 ({r.players.length}명)</p>
+              {r.players.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {r.players.map((name, i) => (
+                    <span key={i} className="text-xs font-medium rounded-md px-2 py-1" style={{ background: 'rgba(15,23,42,0.6)', color }}>
+                      {name}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-slate-500 text-xs">팀 명단이 저장되지 않은 시즌입니다.</p>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // 🏆 전체 팀 통산 요약 섹션
+  function AllTeamSummary() {
+    const [summary, setSummary] = useState(null)
+    const [openTeam, setOpenTeam] = useState(null) // 펼친 팀
+
+    useEffect(() => {
+      let alive = true
+      buildAllTeamSummary().then((res) => { if (alive) setSummary(res) })
+      return () => { alive = false }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [])
+
+    if (!summary) return <p className="text-slate-500 text-sm text-center py-8">⏳ 집계 중...</p>
+    if (summary.length === 0) return <p className="text-slate-500 text-sm text-center py-8">기록이 없습니다.</p>
+
+    // 🔽 기록 있는 팀 먼저(승률 순), 0시즌은 맨 아래(우승 순)
+    const winRateOf = (t) => {
+      const g = t.wins + t.draws + t.losses
+      return g > 0 ? t.wins / g : -1
+    }
+    const sorted = [...summary].sort((a, b) => {
+      const aHas = a.seasons > 0 ? 1 : 0
+      const bHas = b.seasons > 0 ? 1 : 0
+      if (aHas !== bHas) return bHas - aHas // 기록 있는 팀 먼저
+
+      if (aHas === 1) {
+        // 기록 있는 팀: 승률 순
+        const wrA = winRateOf(a), wrB = winRateOf(b)
+        if (wrB !== wrA) return wrB - wrA
+        if (b.wins !== a.wins) return b.wins - a.wins
+        return a.name.localeCompare(b.name, 'ko')
+      } else {
+        // 0시즌 팀: 우승 순
+        const titleA = a.leagueTitles + a.champsTitles
+        const titleB = b.leagueTitles + b.champsTitles
+        if (titleB !== titleA) return titleB - titleA
+        return a.name.localeCompare(b.name, 'ko')
+      }
+    })
+
+    return (
+      <div className="space-y-2">
+        {sorted.map((t, idx) => {
+          const color = displayColor(teams.find(x => x.name === t.name)?.color)
+          const totalGames = t.wins + t.draws + t.losses
+          const winRate = totalGames > 0 ? Math.round((t.wins / totalGames) * 100) : 0
+          const isOpen = openTeam === t.name
+          const hasRecord = totalGames > 0
+
+          return (
+            <div key={t.name} className="bg-slate-800 border border-slate-700 rounded-xl overflow-hidden">
+              <button
+                onClick={() => hasRecord && setOpenTeam(isOpen ? null : t.name)}
+                className={`w-full flex items-center gap-2 flex-wrap px-4 py-3 text-left transition-colors ${
+                  hasRecord ? 'hover:bg-slate-700/40 cursor-pointer' : 'cursor-default'
+                }`}
+              >
+                <span className="text-slate-500 font-bold text-sm w-5 flex-shrink-0">{idx + 1}</span>
+                <span className="font-black text-base" style={{ color }}>{t.name}</span>
+                {t.seasonList && t.seasonList.length > 0 ? (
+                  <span className="text-slate-500 text-xs">
+                    · {[...t.seasonList].sort((a, b) => b.localeCompare(a)).join(', ')}
+                  </span>
+                ) : (
+                  <span className="text-slate-500 text-xs">· 기록 없음</span>
+                )}
+                {hasRecord && (
+                  <span className="text-purple-300 text-xs font-bold">· 승률 {winRate}%</span>
+                )}
+                {t.leagueTitles > 0 && (
+                  <span className="text-xs font-bold px-2 py-0.5 rounded-full" style={{ background: '#fbbf2422', color: '#fbbf24', border: '1px solid #fbbf2455' }}>
+                    🏆 리그 {t.leagueTitles}회
+                  </span>
+                )}
+                {t.champsTitles > 0 && (
+                  <span className="text-xs font-bold px-2 py-0.5 rounded-full" style={{ background: '#f59e0b22', color: '#f59e0b', border: '1px solid #f59e0b55' }}>
+                    👑 챔스 {t.champsTitles}회
+                  </span>
+                )}
+                {hasRecord && (
+                  <span className="ml-auto text-slate-400 text-sm flex-shrink-0">{isOpen ? '▲' : '▼'}</span>
+                )}
+              </button>
+
+              {/* 펼침: 승률·승무패 + 참가 시즌 */}
+              {isOpen && hasRecord && (
+                <div className="px-4 pb-3 pt-1 border-t border-slate-700/50 space-y-2">
+                  <div className="flex items-center gap-3 text-sm text-slate-400 pt-2">
+                    <span className="text-purple-300 font-bold">승률 {winRate}%</span>
+                    <span>·</span>
+                    <span className="text-emerald-400 font-semibold">{t.wins}승</span>
+                    <span className="text-slate-300 font-semibold">{t.draws}무</span>
+                    <span className="text-red-400 font-semibold">{t.losses}패</span>
+                  </div>
+                  {t.seasonList && t.seasonList.length > 0 && (
+                    <div className="flex items-start gap-2 text-xs">
+                      <span className="text-slate-500 flex-shrink-0">📅 참가 시즌</span>
+                      <div className="flex flex-wrap gap-1">
+                        {[...t.seasonList].sort((a, b) => b.localeCompare(a)).map((s, i) => (
+                          <span key={i} className="px-1.5 py-0.5 rounded bg-slate-900/60 text-slate-300">
+                            {s}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    )
+  }
+
+  const playerResults = searchType === 'player' ? searchPlayer(search) : []
+  const teamResults = searchType === 'team' ? searchTeam(search) : []
+  const totalGoals = playerResults.reduce((s, r) => s + (r.goals || 0), 0)
+  const isSearching = search.trim().length > 0
+  // 🏆 전체 팀 보기 키워드
+  const isAllTeams = searchType === 'team' && ['전체', '모든팀', '모든 팀', 'all'].includes(search.trim())
+
   return (
     <div className="max-w-3xl mx-auto">
       <div className="mb-6">
         <h1 className="text-3xl font-bold text-white flex items-center gap-2">🏆 아카이브</h1>
-        <p className="text-slate-400 mt-1">시즌별 우승팀 · 득점왕 · 팀 명단 · 챔스 기록</p>
+        <p className="text-slate-400 mt-1">시즌별 우승팀 · 득점왕 · 순위 · 팀 명단 · 챔스 기록</p>
       </div>
 
-      {canEdit && (
-        <p className="bg-slate-800/60 border border-slate-700 rounded-lg px-4 py-2.5 mb-6 text-slate-400 text-sm">
-          💡 시즌 기록 저장은 <span className="text-emerald-400 font-semibold">🔄 시즌 전환</span> 메뉴의 1단계에서 진행합니다.
-        </p>
-      )}
+      {/* 🔍 검색 */}
+      <div className="bg-slate-800/60 border border-slate-700 rounded-xl p-3 mb-4">
+        <div className="flex gap-2 mb-2">
+          <button
+            onClick={() => { setSearchType('player'); setSearch(''); setExpandedTeamSeason(null) }}
+            className={`px-4 py-1.5 rounded-lg text-sm font-semibold transition-colors ${
+              searchType === 'player' ? 'bg-emerald-500 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+            }`}
+          >
+            👤 선수 검색
+          </button>
+          <button
+            onClick={() => { setSearchType('team'); setSearch(''); setExpandedTeamSeason(null) }}
+            className={`px-4 py-1.5 rounded-lg text-sm font-semibold transition-colors ${
+              searchType === 'team' ? 'bg-emerald-500 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'
+            }`}
+          >
+            🛡️ 팀 검색
+          </button>
+        </div>
+        <div className="relative">
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => { setSearch(e.target.value); setExpandedTeamSeason(null) }}
+            placeholder={searchType === 'player' ? '🔍 선수 이름 (예: 정태연)' : '🔍 팀명 (예: 용진팀) · "전체" 입력 시 통산 요약'}
+            className="w-full bg-slate-900/80 border border-slate-600 rounded-lg pl-3.5 pr-9 py-2.5 text-white text-sm placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+          />
+          {search && (
+            <button
+              onClick={() => setSearch('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white text-base leading-none"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+        {searchType === 'team' && !search && (
+          <p className="text-slate-500 text-[11px] mt-2">💡 "전체" 또는 "모든팀"을 입력하면 팀별 통산 성적을 볼 수 있어요.</p>
+        )}
+      </div>
 
       {loading ? (
         <div className="text-center py-20 text-slate-400">⏳ 불러오는 중...</div>
+      ) : isAllTeams ? (
+        /* 🏆 전체 팀 통산 요약 */
+        <div>
+          <h2 className="text-lg font-bold text-white mb-3">🏆 전체 팀 통산 성적</h2>
+          <p className="text-slate-500 text-xs mb-3">※ 우승 횟수 → 통산 승 순 정렬</p>
+          <AllTeamSummary />
+        </div>
+      ) : isSearching ? (
+        <div>
+          {searchType === 'player' ? (
+            playerResults.length === 0 ? (
+              <div className="text-center py-16 text-slate-400 bg-slate-800/40 border border-dashed border-slate-700 rounded-2xl">
+                <p className="text-4xl mb-3">🔍</p>
+                <p>'{search}' 선수의 기록이 없습니다</p>
+              </div>
+            ) : (
+              <div>
+                <div className="flex items-center justify-between mb-3">
+                  <h2 className="text-lg font-bold text-white">👤 {search} 통산 기록</h2>
+                  <span className="text-amber-300 font-bold text-sm">
+                    통산 ⚽ {totalGoals}골 · {playerResults.length}시즌
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {playerResults.map((r, idx) => {
+                    const color = displayColor(teams.find(t => t.name === r.team)?.color)
+                    return (
+                      <div key={idx} className="bg-slate-800 border border-slate-700 rounded-xl px-4 py-3 flex items-center gap-3 flex-wrap">
+                        <span className="text-white font-bold text-sm flex-shrink-0 w-20">{r.season}</span>
+                        {r.team && (
+                          <span className="font-bold text-sm flex-shrink-0" style={{ color }}>{r.team}</span>
+                        )}
+                        <span className="text-amber-300 font-bold text-sm flex-shrink-0">⚽ {r.goals}골</span>
+                        {r.awards.map((aw, i) => (
+                          <span
+                            key={i}
+                            className="text-xs font-bold px-2 py-0.5 rounded-full flex-shrink-0"
+                            style={{ background: `${aw.color}22`, color: aw.color, border: `1px solid ${aw.color}55` }}
+                          >
+                            {aw.icon} {aw.label}
+                          </span>
+                        ))}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          ) : (
+            teamResults.length === 0 ? (
+              <div className="text-center py-16 text-slate-400 bg-slate-800/40 border border-dashed border-slate-700 rounded-2xl">
+                <p className="text-4xl mb-3">🔍</p>
+                <p>'{search}' 팀의 기록이 없습니다</p>
+              </div>
+            ) : (
+              <div>
+                <h2 className="text-lg font-bold text-white mb-3">🛡️ {search} 시즌별 기록 ({teamResults.length}시즌)</h2>
+                <p className="text-slate-500 text-xs mb-2">※ 각 시즌을 눌러 전적·팀원을 확인하세요.</p>
+                <div className="space-y-2">
+                  {teamResults.map((r, idx) => (
+                    <TeamResultCard key={idx} r={r} />
+                  ))}
+                </div>
+              </div>
+            )
+          )}
+        </div>
       ) : (
         <>
           <h2 className="text-xl font-bold text-white mb-3">📚 저장된 시즌</h2>
@@ -266,7 +924,6 @@ function SeasonArchive() {
                 const yearOpen = !!openYears[year]
                 return (
                   <div key={year}>
-                    {/* 연도 헤더 */}
                     <button
                       onClick={() => toggleYear(year)}
                       className={`w-full flex items-center justify-between px-4 py-3 rounded-xl transition-colors ${
@@ -280,7 +937,6 @@ function SeasonArchive() {
                       <span className="text-slate-300 text-base">{yearOpen ? '▲' : '▼'}</span>
                     </button>
 
-                    {/* 그 해 시즌들 */}
                     {yearOpen && (
                       <div className="mt-2 ml-3 pl-3 border-l-2 border-emerald-500/30 space-y-2">
                         {items.map((a) => (
