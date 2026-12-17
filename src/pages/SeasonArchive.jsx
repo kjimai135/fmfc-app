@@ -3,6 +3,9 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 
 const TEAM_SORT_ORDER = ['winrate', 'titles']
+const SWIPE_THRESHOLD = 50   // 이 거리(px) 이상 가로로 밀면 전환
+const WHEEL_THRESHOLD = 20   // 트랙패드 가로 스크롤 감도
+const WHEEL_LOCK_MS = 500    // 트랙패드 연속 스크롤로 여러 번 넘어가는 것 방지
 
 function SeasonArchive() {
   const { role } = useAuth()
@@ -24,8 +27,12 @@ function SeasonArchive() {
   const [teamSort, setTeamSort] = useState('winrate')
   const [openSummaryTeam, setOpenSummaryTeam] = useState(null)
 
-  // 스와이프(터치/마우스 드래그) 시작 좌표 저장용
-  const swipeRef = useRef({ x: 0, y: 0, active: false })
+  // 스와이프 중 화면이 손가락/마우스를 따라오도록 하는 드래그 오프셋(px)
+  const [dragX, setDragX] = useState(0)
+
+  const swipeRef = useRef({ startX: 0, startY: 0, active: false, horizontal: null, moved: false })
+  const suppressClickRef = useRef(false)
+  const wheelLockRef = useRef(0)
 
   useEffect(() => {
     init()
@@ -188,27 +195,82 @@ function SeasonArchive() {
     setOpenYears((prev) => ({ ...prev, [year]: !prev[year] }))
   }
 
-  // ── 스와이프 처리 ─────────────────────────
+  // ── 스와이프 처리 (마우스 / 터치 / 펜 공통 + 트랙패드) ──
 
-  function onSwipeStart(x, y) {
-    swipeRef.current = { x, y, active: true }
+  function switchTeamSort(dir) {
+    const idx = TEAM_SORT_ORDER.indexOf(teamSort)
+    const next = idx + dir
+    if (next < 0 || next >= TEAM_SORT_ORDER.length) return
+    setTeamSort(TEAM_SORT_ORDER[next])
   }
 
-  function onSwipeEnd(x, y) {
+  function onSwipePointerDown(e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return
+    suppressClickRef.current = false
+    swipeRef.current = { startX: e.clientX, startY: e.clientY, active: true, horizontal: null, moved: false }
+  }
+
+  function onSwipePointerMove(e) {
+    const s = swipeRef.current
+    if (!s.active) return
+    const dx = e.clientX - s.startX
+    const dy = e.clientY - s.startY
+
+    // 처음 조금 움직인 방향으로 가로/세로 제스처를 판별
+    if (s.horizontal === null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+      s.horizontal = Math.abs(dx) > Math.abs(dy)
+    }
+    if (s.horizontal) {
+      s.moved = true
+      const idx = TEAM_SORT_ORDER.indexOf(teamSort)
+      const atEdge = (idx === 0 && dx > 0) || (idx === TEAM_SORT_ORDER.length - 1 && dx < 0)
+      setDragX(atEdge ? dx * 0.3 : dx)
+    }
+  }
+
+  function finishSwipe(clientX) {
     const s = swipeRef.current
     if (!s.active) return
     swipeRef.current = { ...s, active: false }
+    const dx = clientX - s.startX
 
-    const dx = x - s.x
-    const dy = y - s.y
-    // 가로 이동이 충분하고, 세로 이동보다 클 때만 스와이프로 인식
-    if (Math.abs(dx) < 50 || Math.abs(dx) <= Math.abs(dy)) return
+    setDragX(0)
+    if (s.horizontal && Math.abs(dx) >= SWIPE_THRESHOLD) {
+      switchTeamSort(dx < 0 ? 1 : -1)
+    }
+    if (s.moved) suppressClickRef.current = true
+  }
 
-    const idx = TEAM_SORT_ORDER.indexOf(teamSort)
-    if (dx < 0 && idx < TEAM_SORT_ORDER.length - 1) {
-      setTeamSort(TEAM_SORT_ORDER[idx + 1])
-    } else if (dx > 0 && idx > 0) {
-      setTeamSort(TEAM_SORT_ORDER[idx - 1])
+  function onSwipePointerUp(e) {
+    finishSwipe(e.clientX)
+  }
+
+  function onSwipePointerLeave(e) {
+    // 마우스가 영역 밖으로 나가도 드래그가 끝나도록 처리 (터치는 이미 up 후라 무시됨)
+    finishSwipe(e.clientX)
+  }
+
+  function onSwipePointerCancel() {
+    // 브라우저가 세로 스크롤로 가져간 경우: 전환 없이 원위치
+    swipeRef.current = { ...swipeRef.current, active: false }
+    setDragX(0)
+  }
+
+  function onSwipeWheel(e) {
+    // 트랙패드 두 손가락 가로 스크롤 지원
+    if (Math.abs(e.deltaX) < WHEEL_THRESHOLD || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return
+    const now = Date.now()
+    if (now < wheelLockRef.current) return
+    wheelLockRef.current = now + WHEEL_LOCK_MS
+    switchTeamSort(e.deltaX > 0 ? 1 : -1)
+  }
+
+  function onSwipeClickCapture(e) {
+    // 드래그 직후 발생한 클릭은 무시 (팀 펼치기 오작동 방지)
+    if (suppressClickRef.current) {
+      e.stopPropagation()
+      e.preventDefault()
+      suppressClickRef.current = false
     }
   }
 
@@ -846,20 +908,23 @@ function SeasonArchive() {
             🏆 전체 팀 {teamSort === 'titles' ? '우승' : '승률'} 순위
           </h2>
 
-          {/* 👆 스와이프 영역: 좌우로 밀면 승률순 ↔ 우승순 전환 */}
+          {/* 👆 스와이프 영역: 가로로 밀면 승률순 ↔ 우승순 전환 (마우스 드래그 / 터치 / 트랙패드 지원) */}
           <div
             className="select-none"
             style={{ touchAction: 'pan-y' }}
-            onTouchStart={(e) => onSwipeStart(e.touches[0].clientX, e.touches[0].clientY)}
-            onTouchEnd={(e) => onSwipeEnd(e.changedTouches[0].clientX, e.changedTouches[0].clientY)}
-            onMouseDown={(e) => onSwipeStart(e.clientX, e.clientY)}
-            onMouseUp={(e) => onSwipeEnd(e.clientX, e.clientY)}
-            onMouseLeave={() => { swipeRef.current = { ...swipeRef.current, active: false } }}
+            onPointerDown={onSwipePointerDown}
+            onPointerMove={onSwipePointerMove}
+            onPointerUp={onSwipePointerUp}
+            onPointerLeave={onSwipePointerLeave}
+            onPointerCancel={onSwipePointerCancel}
+            onWheel={onSwipeWheel}
+            onClickCapture={onSwipeClickCapture}
+            onDragStart={(e) => e.preventDefault()}
           >
             <div className="overflow-hidden">
               <div
-                className="flex transition-transform duration-300 ease-out"
-                style={{ transform: `translateX(-${teamSortIdx * 100}%)` }}
+                className={`flex ${dragX === 0 ? 'transition-transform duration-300 ease-out' : ''}`}
+                style={{ transform: `translateX(calc(-${teamSortIdx * 100}% + ${dragX}px))` }}
               >
                 {TEAM_SORT_ORDER.map((mode) => (
                   <div key={mode} className="w-full flex-shrink-0 min-w-0">
