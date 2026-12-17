@@ -8,6 +8,12 @@ const PRESENT_STATUSES = ['출석', '늦참', '조퇴'];
 // 🎁 별 교환 단위 (10개 = 1회)
 const EXCHANGE_UNIT = 10;
 
+// 👆 스와이프 감도 (팀 아카이브와 동일)
+const SWIPE_THRESHOLD = 25;   // 이 거리(px) 이상 가로로 밀면 전환
+const DIRECTION_LOCK = 5;     // 이 거리(px) 이상 움직이면 가로/세로 방향 판별
+const WHEEL_THRESHOLD = 10;   // 트랙패드 가로 스크롤 감도
+const WHEEL_LOCK_MS = 400;    // 트랙패드 연속 스크롤로 여러 번 넘어가는 것 방지
+
 // 🗓️ 시즌 값 정규화
 function normalizeSeason(label) {
   if (!label) return null;
@@ -95,6 +101,7 @@ const SORT_OPTIONS = [
   { key: 'attendance', label: '📊 출석율순' },
   { key: 'exchange', label: '🎁 교환순' },
 ];
+const SORT_ORDER = SORT_OPTIONS.map((o) => o.key);
 
 // ⭐ 별 사유별 아이콘·색상
 function reasonInfo(reason) {
@@ -332,6 +339,14 @@ function DetailPopup({ player, seasons, anchor, onClose }) {
   );
 }
 
+// 정렬 기준별 값 추출
+function metricOf(key, r) {
+  if (key === 'star') return r.starCount;
+  if (key === 'attendance') return r.attendanceRate;
+  if (key === 'exchange') return r.exchangeTimes;
+  return r.totalGoals;
+}
+
 export default function PersonalRecord() {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
@@ -342,6 +357,13 @@ export default function PersonalRecord() {
   const [sortKey, setSortKey] = useState('goals');
   const [selectedPlayer, setSelectedPlayer] = useState(null);
   const [anchor, setAnchor] = useState(null);
+
+  // 스와이프 중 화면이 손가락/마우스를 따라오도록 하는 드래그 오프셋(px)
+  const [dragX, setDragX] = useState(0);
+
+  const swipeRef = useRef({ startX: 0, startY: 0, active: false, horizontal: null, moved: false });
+  const suppressClickRef = useRef(false);
+  const wheelLockRef = useRef(0);
 
   useEffect(() => {
     fetchData();
@@ -501,52 +523,43 @@ export default function PersonalRecord() {
     }
   }
 
-  const rankedRows = useMemo(() => {
-    const metricOf = (r) => {
-      if (sortKey === 'star') return r.starCount;
-      if (sortKey === 'attendance') return r.attendanceRate;
-      if (sortKey === 'exchange') return r.exchangeTimes;
-      return r.totalGoals;
-    };
+  // 정렬 기준별 순위표를 모두 미리 계산 (스와이프 시 각 패널에 바로 보이도록)
+  const rankedByKey = useMemo(() => {
+    const result = {};
+    for (const key of SORT_ORDER) {
+      const sorted = [...rawRows].sort((a, b) => {
+        const diff = metricOf(key, b) - metricOf(key, a);
+        if (diff !== 0) return diff;
+        return a.name.localeCompare(b.name, 'ko');
+      });
 
-    const sorted = [...rawRows].sort((a, b) => {
-      const diff = metricOf(b) - metricOf(a);
-      if (diff !== 0) return diff;
-      return a.name.localeCompare(b.name, 'ko');
-    });
-
-    let lastVal = null;
-    let lastRank = 0;
-    sorted.forEach((r, idx) => {
-      const val = metricOf(r);
-      if (val <= 0) {
-        r.rank = null;
-        return;
-      }
-      if (val !== lastVal) {
-        lastRank = idx + 1;
-        lastVal = val;
-      }
-      r.rank = lastRank;
-    });
-
-    return sorted;
-  }, [rawRows, sortKey]);
-
-  const filtered = useMemo(() => {
-    let list = rankedRows;
-    if (hideZero) {
-      list = list.filter((r) =>
-        sortKey === 'star' ? r.starCount > 0
-          : sortKey === 'attendance' ? r.attendanceRate > 0
-          : sortKey === 'exchange' ? r.exchangeTimes > 0
-          : r.totalGoals > 0
-      );
+      let lastVal = null;
+      let lastRank = 0;
+      result[key] = sorted.map((r, idx) => {
+        const val = metricOf(key, r);
+        if (val <= 0) return { ...r, rank: null };
+        if (val !== lastVal) {
+          lastRank = idx + 1;
+          lastVal = val;
+        }
+        return { ...r, rank: lastRank };
+      });
     }
+    return result;
+  }, [rawRows]);
+
+  // 검색 · "기록 있는 선수만" 필터를 각 정렬 패널에 적용
+  const filteredByKey = useMemo(() => {
     const keyword = search.trim();
-    if (keyword) list = list.filter((r) => r.name.includes(keyword));
-    return list;
-  }, [rankedRows, search, hideZero, sortKey]);
+    const result = {};
+    for (const key of SORT_ORDER) {
+      let list = rankedByKey[key] || [];
+      if (hideZero) list = list.filter((r) => metricOf(key, r) > 0);
+      if (keyword) list = list.filter((r) => r.name.includes(keyword));
+      result[key] = list;
+    }
+    return result;
+  }, [rankedByKey, search, hideZero]);
 
   const exchangeableCount = useMemo(
     () => rawRows.filter((r) => r.exchangeTimes > 0).length,
@@ -563,6 +576,163 @@ export default function PersonalRecord() {
     setAnchor({ top: rect.top, bottom: rect.bottom, left: rect.left });
     setSelectedPlayer(row);
   }
+
+  // ── 스와이프 처리 (마우스 / 터치 / 펜 공통 + 트랙패드) ──
+
+  function switchSort(dir) {
+    const idx = SORT_ORDER.indexOf(sortKey);
+    const next = idx + dir;
+    if (next < 0 || next >= SORT_ORDER.length) return;
+    setSortKey(SORT_ORDER[next]);
+  }
+
+  function onSwipePointerDown(e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    suppressClickRef.current = false;
+    swipeRef.current = { startX: e.clientX, startY: e.clientY, active: true, horizontal: null, moved: false };
+  }
+
+  function onSwipePointerMove(e) {
+    const s = swipeRef.current;
+    if (!s.active) return;
+    const dx = e.clientX - s.startX;
+    const dy = e.clientY - s.startY;
+
+    if (s.horizontal === null && (Math.abs(dx) > DIRECTION_LOCK || Math.abs(dy) > DIRECTION_LOCK)) {
+      s.horizontal = Math.abs(dx) > Math.abs(dy);
+    }
+    if (s.horizontal) {
+      s.moved = true;
+      const idx = SORT_ORDER.indexOf(sortKey);
+      const atEdge = (idx === 0 && dx > 0) || (idx === SORT_ORDER.length - 1 && dx < 0);
+      setDragX(atEdge ? dx * 0.3 : dx);
+    }
+  }
+
+  function finishSwipe(clientX) {
+    const s = swipeRef.current;
+    if (!s.active) return;
+    swipeRef.current = { ...s, active: false };
+    const dx = clientX - s.startX;
+
+    setDragX(0);
+    if (s.horizontal && Math.abs(dx) >= SWIPE_THRESHOLD) {
+      switchSort(dx < 0 ? 1 : -1);
+    }
+    if (s.moved) suppressClickRef.current = true;
+  }
+
+  function onSwipePointerUp(e) {
+    finishSwipe(e.clientX);
+  }
+
+  function onSwipePointerLeave(e) {
+    finishSwipe(e.clientX);
+  }
+
+  function onSwipePointerCancel() {
+    swipeRef.current = { ...swipeRef.current, active: false };
+    setDragX(0);
+  }
+
+  function onSwipeWheel(e) {
+    if (Math.abs(e.deltaX) < WHEEL_THRESHOLD || Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+    const now = Date.now();
+    if (now < wheelLockRef.current) return;
+    wheelLockRef.current = now + WHEEL_LOCK_MS;
+    switchSort(e.deltaX > 0 ? 1 : -1);
+  }
+
+  function onSwipeClickCapture(e) {
+    // 드래그 직후 발생한 클릭은 무시 (행 펼치기 오작동 방지)
+    if (suppressClickRef.current) {
+      e.stopPropagation();
+      e.preventDefault();
+      suppressClickRef.current = false;
+    }
+  }
+
+  // 정렬 키별 테이블 패널
+  function renderTable(key) {
+    const list = filteredByKey[key] || [];
+    return (
+      <div className="bg-slate-900/60 border border-slate-700 rounded-xl overflow-hidden">
+        <table className="border-collapse" style={{ tableLayout: 'fixed', width: '100%', maxWidth: '480px' }}>
+          <colgroup>
+            <col style={{ width: '42px' }} />
+            <col />
+            <col style={{ width: '54px' }} />
+            <col style={{ width: '50px' }} />
+            <col style={{ width: '56px' }} />
+            <col style={{ width: '52px' }} />
+          </colgroup>
+          <thead>
+            <tr className="bg-slate-800/80">
+              <th className="text-slate-300 font-semibold px-1.5 py-1.5 text-center text-xs">순위</th>
+              <th className="text-slate-300 font-semibold px-1.5 py-1.5 text-left text-xs">이름</th>
+              <th className="text-amber-300 font-bold px-1.5 py-1.5 text-center text-xs">득점</th>
+              <th className="text-yellow-300 font-bold px-1.5 py-1.5 text-center text-xs">별</th>
+              <th className="text-sky-300 font-bold px-1.5 py-1.5 text-center text-xs">출석율</th>
+              <th className="text-amber-400 font-bold px-1.5 py-1.5 text-center text-xs">🎁</th>
+            </tr>
+          </thead>
+          <tbody>
+            {loading ? (
+              <tr>
+                <td colSpan={6} className="text-center text-slate-400 py-8 text-sm">
+                  ⏳ 불러오는 중...
+                </td>
+              </tr>
+            ) : list.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="text-center text-slate-500 py-8 text-sm">
+                  {search ? `'${search}' 검색 결과가 없습니다.` : '표시할 회원이 없습니다.'}
+                </td>
+              </tr>
+            ) : (
+              list.map((r, idx) => (
+                <tr
+                  key={r.id}
+                  onClick={(e) => handleRowClick(e, r)}
+                  className={`cursor-pointer transition-colors hover:bg-slate-700/50 ${
+                    selectedPlayer?.id === r.id ? 'ring-1 ring-amber-500 bg-slate-700/40' : ''
+                  } ${idx % 2 === 0 ? 'bg-slate-900/40' : 'bg-slate-900/20'}`}
+                >
+                  <td className="px-1.5 py-1 text-center font-semibold text-slate-300 text-sm">
+                    {r.rank ? r.rank : '-'}
+                  </td>
+                  <td className="px-1.5 py-1 font-medium text-white truncate text-sm">{r.name}</td>
+                  <td className="px-1.5 py-1 text-center font-bold text-amber-300 bg-slate-800/40">
+                    <span className="text-sm">⚽ {r.totalGoals}</span>
+                  </td>
+                  <td className="px-1.5 py-1 text-center font-bold text-yellow-300">
+                    <span className="text-sm">⭐ {r.starCount}</span>
+                  </td>
+                  <td className="px-1.5 py-1 text-center font-bold text-sky-300">
+                    <span className="text-sm">{r.attendanceRate}%</span>
+                  </td>
+                  <td className="px-1.5 py-1 text-center">
+                    {r.exchangeTimes > 0 ? (
+                      <span
+                        className="text-sm font-bold text-amber-400 whitespace-nowrap"
+                        title={`잔여 별 ${r.starRemain}개 · 교환 ${r.exchangeTimes}회 가능`}
+                      >
+                        🎁×{r.exchangeTimes}
+                      </span>
+                    ) : (
+                      <span className="text-slate-600 text-sm">-</span>
+                    )}
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+
+  const sortIdx = Math.max(0, SORT_ORDER.indexOf(sortKey));
 
   return (
     <div className="w-full">
@@ -627,79 +797,44 @@ export default function PersonalRecord() {
         </div>
       )}
 
-      {/* 목록 */}
-      <div className="bg-slate-900/60 border border-slate-700 rounded-xl overflow-hidden">
-        <table className="border-collapse" style={{ tableLayout: 'fixed', width: '100%', maxWidth: '480px' }}>
-          <colgroup>
-            <col style={{ width: '42px' }} />
-            <col />
-            <col style={{ width: '54px' }} />
-            <col style={{ width: '50px' }} />
-            <col style={{ width: '56px' }} />
-            <col style={{ width: '52px' }} />
-          </colgroup>
-          <thead>
-            <tr className="bg-slate-800/80">
-              <th className="text-slate-300 font-semibold px-1.5 py-1.5 text-center text-xs">순위</th>
-              <th className="text-slate-300 font-semibold px-1.5 py-1.5 text-left text-xs">이름</th>
-              <th className="text-amber-300 font-bold px-1.5 py-1.5 text-center text-xs">득점</th>
-              <th className="text-yellow-300 font-bold px-1.5 py-1.5 text-center text-xs">별</th>
-              <th className="text-sky-300 font-bold px-1.5 py-1.5 text-center text-xs">출석율</th>
-              <th className="text-amber-400 font-bold px-1.5 py-1.5 text-center text-xs">🎁</th>
-            </tr>
-          </thead>
-          <tbody>
-            {loading ? (
-              <tr>
-                <td colSpan={6} className="text-center text-slate-400 py-8 text-sm">
-                  ⏳ 불러오는 중...
-                </td>
-              </tr>
-            ) : filtered.length === 0 ? (
-              <tr>
-                <td colSpan={6} className="text-center text-slate-500 py-8 text-sm">
-                  {search ? `'${search}' 검색 결과가 없습니다.` : '표시할 회원이 없습니다.'}
-                </td>
-              </tr>
-            ) : (
-              filtered.map((r, idx) => (
-                <tr
-                  key={r.id}
-                  onClick={(e) => handleRowClick(e, r)}
-                  className={`cursor-pointer transition-colors hover:bg-slate-700/50 ${
-                    selectedPlayer?.id === r.id ? 'ring-1 ring-amber-500 bg-slate-700/40' : ''
-                  } ${idx % 2 === 0 ? 'bg-slate-900/40' : 'bg-slate-900/20'}`}
-                >
-                  <td className="px-1.5 py-1 text-center font-semibold text-slate-300 text-sm">
-                    {r.rank ? r.rank : '-'}
-                  </td>
-                  <td className="px-1.5 py-1 font-medium text-white truncate text-sm">{r.name}</td>
-                  <td className="px-1.5 py-1 text-center font-bold text-amber-300 bg-slate-800/40">
-                    <span className="text-sm">⚽ {r.totalGoals}</span>
-                  </td>
-                  <td className="px-1.5 py-1 text-center font-bold text-yellow-300">
-                    <span className="text-sm">⭐ {r.starCount}</span>
-                  </td>
-                  <td className="px-1.5 py-1 text-center font-bold text-sky-300">
-                    <span className="text-sm">{r.attendanceRate}%</span>
-                  </td>
-                  <td className="px-1.5 py-1 text-center">
-                    {r.exchangeTimes > 0 ? (
-                      <span
-                        className="text-sm font-bold text-amber-400 whitespace-nowrap"
-                        title={`잔여 별 ${r.starRemain}개 · 교환 ${r.exchangeTimes}회 가능`}
-                      >
-                        🎁×{r.exchangeTimes}
-                      </span>
-                    ) : (
-                      <span className="text-slate-600 text-sm">-</span>
-                    )}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
+      {/* 👆 스와이프 영역: 좌우로 밀면 정렬 기준 전환 (마우스 드래그 / 터치 / 트랙패드 지원) */}
+      <div
+        className="select-none"
+        style={{ touchAction: 'pan-y' }}
+        onPointerDown={onSwipePointerDown}
+        onPointerMove={onSwipePointerMove}
+        onPointerUp={onSwipePointerUp}
+        onPointerLeave={onSwipePointerLeave}
+        onPointerCancel={onSwipePointerCancel}
+        onWheel={onSwipeWheel}
+        onClickCapture={onSwipeClickCapture}
+        onDragStart={(e) => e.preventDefault()}
+      >
+        <div className="overflow-hidden">
+          <div
+            className={`flex ${dragX === 0 ? 'transition-transform duration-300 ease-out' : ''}`}
+            style={{ transform: `translateX(calc(-${sortIdx * 100}% + ${dragX}px))` }}
+          >
+            {SORT_ORDER.map((key) => (
+              <div key={key} className="w-full flex-shrink-0 min-w-0">
+                {renderTable(key)}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 점 인디케이터 */}
+        <div className="flex items-center justify-center gap-2 mt-2">
+          {SORT_OPTIONS.map((opt, i) => (
+            <button
+              key={opt.key}
+              onClick={() => setSortKey(opt.key)}
+              aria-label={`${opt.label} 보기`}
+              className={`h-2 rounded-full transition-all ${i === sortIdx ? 'w-6 bg-amber-400' : 'w-2 bg-slate-600 hover:bg-slate-500'}`}
+            />
+          ))}
+          <span className="text-slate-500 text-xs ml-2">‹ 좌우로 밀어서 전환 ›</span>
+        </div>
       </div>
 
       {/* 상세 팝업 */}
