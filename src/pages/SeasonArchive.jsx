@@ -3,9 +3,10 @@ import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
 
 const TEAM_SORT_ORDER = ['winrate', 'titles']
-const SWIPE_THRESHOLD = 50   // 이 거리(px) 이상 가로로 밀면 전환
-const WHEEL_THRESHOLD = 20   // 트랙패드 가로 스크롤 감도
-const WHEEL_LOCK_MS = 500    // 트랙패드 연속 스크롤로 여러 번 넘어가는 것 방지
+const SWIPE_THRESHOLD = 25   // 이 거리(px) 이상 가로로 밀면 전환 (기존 50)
+const DIRECTION_LOCK = 5     // 이 거리(px) 이상 움직이면 가로/세로 방향 판별 (기존 8)
+const WHEEL_THRESHOLD = 10   // 트랙패드 가로 스크롤 감도 (기존 20)
+const WHEEL_LOCK_MS = 400    // 트랙패드 연속 스크롤로 여러 번 넘어가는 것 방지 (기존 500)
 
 function SeasonArchive() {
   const { role } = useAuth()
@@ -217,7 +218,7 @@ function SeasonArchive() {
     const dy = e.clientY - s.startY
 
     // 처음 조금 움직인 방향으로 가로/세로 제스처를 판별
-    if (s.horizontal === null && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+    if (s.horizontal === null && (Math.abs(dx) > DIRECTION_LOCK || Math.abs(dy) > DIRECTION_LOCK)) {
       s.horizontal = Math.abs(dx) > Math.abs(dy)
     }
     if (s.horizontal) {
