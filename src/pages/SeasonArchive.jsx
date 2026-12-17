@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../contexts/AuthContext'
+
+const TEAM_SORT_ORDER = ['winrate', 'titles']
 
 function SeasonArchive() {
   const { role } = useAuth()
@@ -21,6 +23,9 @@ function SeasonArchive() {
   const [teamSummary, setTeamSummary] = useState(null)
   const [teamSort, setTeamSort] = useState('winrate')
   const [openSummaryTeam, setOpenSummaryTeam] = useState(null)
+
+  // 스와이프(터치/마우스 드래그) 시작 좌표 저장용
+  const swipeRef = useRef({ x: 0, y: 0, active: false })
 
   useEffect(() => {
     init()
@@ -181,6 +186,30 @@ function SeasonArchive() {
 
   function toggleYear(year) {
     setOpenYears((prev) => ({ ...prev, [year]: !prev[year] }))
+  }
+
+  // ── 스와이프 처리 ─────────────────────────
+
+  function onSwipeStart(x, y) {
+    swipeRef.current = { x, y, active: true }
+  }
+
+  function onSwipeEnd(x, y) {
+    const s = swipeRef.current
+    if (!s.active) return
+    swipeRef.current = { ...s, active: false }
+
+    const dx = x - s.x
+    const dy = y - s.y
+    // 가로 이동이 충분하고, 세로 이동보다 클 때만 스와이프로 인식
+    if (Math.abs(dx) < 50 || Math.abs(dx) <= Math.abs(dy)) return
+
+    const idx = TEAM_SORT_ORDER.indexOf(teamSort)
+    if (dx < 0 && idx < TEAM_SORT_ORDER.length - 1) {
+      setTeamSort(TEAM_SORT_ORDER[idx + 1])
+    } else if (dx > 0 && idx > 0) {
+      setTeamSort(TEAM_SORT_ORDER[idx - 1])
+    }
   }
 
   function searchPlayer(keyword) {
@@ -658,7 +687,8 @@ function SeasonArchive() {
     )
   }
 
-  function TeamSummaryList() {
+  // sortMode를 prop으로 받아 승률순/우승순 패널을 각각 렌더링
+  function TeamSummaryList({ sortMode }) {
     if (!teamSummary) return <p className="text-slate-500 text-sm text-center py-8">⏳ 집계 중...</p>
 
     const winRateOf = (t) => {
@@ -667,7 +697,7 @@ function SeasonArchive() {
     }
 
     const sorted = [...teamSummary].sort((a, b) => {
-      if (teamSort === 'titles') {
+      if (sortMode === 'titles') {
         if (b.leagueTitles !== a.leagueTitles) return b.leagueTitles - a.leagueTitles
         if (b.champsTitles !== a.champsTitles) return b.champsTitles - a.champsTitles
         return winRateOf(b) - winRateOf(a)
@@ -685,23 +715,24 @@ function SeasonArchive() {
           const color = displayColor(teams.find(x => x.name === t.name)?.color)
           const totalGames = t.wins + t.draws + t.losses
           const winRate = totalGames > 0 ? Math.round((t.wins / totalGames) * 100) : 0
-          const isOpen = openSummaryTeam === t.name
+          const openKey = `${sortMode}|${t.name}`
+          const isOpen = openSummaryTeam === openKey
           const hasRecord = totalGames > 0
 
           return (
             <div key={t.name} className="bg-slate-800 border border-slate-700 rounded-xl overflow-hidden">
               <button
-                onClick={() => hasRecord && setOpenSummaryTeam(isOpen ? null : t.name)}
+                onClick={() => hasRecord && setOpenSummaryTeam(isOpen ? null : openKey)}
                 className={`w-full flex items-center gap-2 flex-wrap px-4 py-3 text-left transition-colors ${hasRecord ? 'hover:bg-slate-700/40 cursor-pointer' : 'cursor-default'}`}
               >
                 <span className="text-slate-500 font-bold text-sm w-5 flex-shrink-0">{idx + 1}</span>
                 <span className="font-black text-base" style={{ color }}>{t.name}</span>
 
-                {teamSort === 'winrate' && hasRecord && (
+                {sortMode === 'winrate' && hasRecord && (
                   <span className="text-purple-300 text-sm font-bold">· 승률 {winRate}%</span>
                 )}
 
-                {teamSort === 'titles' && (
+                {sortMode === 'titles' && (
                   <>
                     {t.leagueTitles > 0 && (
                       <span className="text-xs font-bold px-2 py-0.5 rounded-full" style={{ background: '#fbbf2422', color: '#fbbf24', border: '1px solid #fbbf2455' }}>🏆 리그 {t.leagueTitles}회</span>
@@ -750,6 +781,7 @@ function SeasonArchive() {
   const teamResults = searchType === 'team' ? searchTeam(search) : []
   const totalGoals = playerResults.reduce((s, r) => s + (r.goals || 0), 0)
   const isSearching = search.trim().length > 0
+  const teamSortIdx = Math.max(0, TEAM_SORT_ORDER.indexOf(teamSort))
 
   return (
     <div className="max-w-3xl mx-auto">
@@ -813,7 +845,43 @@ function SeasonArchive() {
           <h2 className="text-lg font-bold text-white mb-3">
             🏆 전체 팀 {teamSort === 'titles' ? '우승' : '승률'} 순위
           </h2>
-          <TeamSummaryList />
+
+          {/* 👆 스와이프 영역: 좌우로 밀면 승률순 ↔ 우승순 전환 */}
+          <div
+            className="select-none"
+            style={{ touchAction: 'pan-y' }}
+            onTouchStart={(e) => onSwipeStart(e.touches[0].clientX, e.touches[0].clientY)}
+            onTouchEnd={(e) => onSwipeEnd(e.changedTouches[0].clientX, e.changedTouches[0].clientY)}
+            onMouseDown={(e) => onSwipeStart(e.clientX, e.clientY)}
+            onMouseUp={(e) => onSwipeEnd(e.clientX, e.clientY)}
+            onMouseLeave={() => { swipeRef.current = { ...swipeRef.current, active: false } }}
+          >
+            <div className="overflow-hidden">
+              <div
+                className="flex transition-transform duration-300 ease-out"
+                style={{ transform: `translateX(-${teamSortIdx * 100}%)` }}
+              >
+                {TEAM_SORT_ORDER.map((mode) => (
+                  <div key={mode} className="w-full flex-shrink-0 min-w-0">
+                    <TeamSummaryList sortMode={mode} />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* 점 인디케이터 */}
+            <div className="flex items-center justify-center gap-2 mt-4">
+              {TEAM_SORT_ORDER.map((mode, i) => (
+                <button
+                  key={mode}
+                  onClick={() => setTeamSort(mode)}
+                  aria-label={mode === 'winrate' ? '승률순 보기' : '우승순 보기'}
+                  className={`h-2 rounded-full transition-all ${i === teamSortIdx ? 'w-6 bg-emerald-400' : 'w-2 bg-slate-600 hover:bg-slate-500'}`}
+                />
+              ))}
+              <span className="text-slate-500 text-xs ml-2">‹ 좌우로 밀어서 전환 ›</span>
+            </div>
+          </div>
         </div>
       ) : isSearching ? (
         <div>
